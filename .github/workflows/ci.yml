@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: tessup-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+          - target: macos-aarch64
+            os: macos-latest
+          - target: windows-x86_64
+            os: windows-latest
+
+    steps:
+      - name: Checkout tessup
+        uses: actions/checkout@v4
+        with:
+          path: tessup
+
+      - name: Checkout tess (stdlib & compiler source)
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/tess
+          path: tess
+
+      - name: Checkout stage0 seed
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/stage0
+          path: stage0
+
+      - name: Bootstrap tess core compiler (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: tess
+        run: |
+          mkdir -p tess-out/bin
+          xz -dc ../stage0/tess0.c.xz | ${CC:-cc} -std=c11 -O1 -x c - -lm -o tess-out/bin/tess-stage0
+          ./tess-out/bin/tess-stage0 build min -Dmode=release-safe
+
+      - name: Bootstrap tess core compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: tess
+        env:
+          CC: gcc
+        run: |
+          mkdir -p tess-out/bin
+          xz -dc ../stage0/tess0.c.xz | gcc -std=c11 -O1 -static -Wl,--stack,16777216 -x c - -o tess-out/bin/tess-stage0.exe
+          ./tess-out/bin/tess-stage0.exe build min -Dmode=release-safe
+
+      - name: Format check, build & test tessup (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: tessup
+        run: |
+          ../tess/tess-out/bin/tess-min fmt --check src/ test/
+          ../tess/tess-out/bin/tess-min build --target=native --mode=release-safe --stdlib-root ../tess/std
+          ../tess/tess-out/bin/tess-min test --target=native --stdlib-root ../tess/std
+          ./test/e2e_local.sh
+
+      - name: Format check, build & test tessup (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: tessup
+        env:
+          CC: gcc
+        run: |
+          ../tess/tess-out/bin/tess-min.exe fmt --check src/ test/
+          ../tess/tess-out/bin/tess-min.exe build --target=native --mode=release-safe --stdlib-root ../tess/std -o tess-out/tessup.exe
+          ../tess/tess-out/bin/tess-min.exe test --target=native --stdlib-root ../tess/std
+          ./tess-out/tessup.exe --version

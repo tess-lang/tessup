@@ -1,0 +1,472 @@
+;;; Release discovery, HTTP/file download, SHA-256 verification, and archive extraction
+
+p = ~/paths
+
+private OwnedStr = p/OwnedStr
+
+public distRepo = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+    env_r : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_REPO") catch null
+    when env_r is val r, r.len > 0. return r
+    "tess-lang/tess"
+
+public selfRepo = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+    env_r : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_SELF_REPO") catch null
+    when env_r is val r, r.len > 0. return r
+    "tess-lang/tessup"
+
+private isGitHubUrl = fun url: ptr $Ru slice U8 -> Bool with [/mem/Read Ru].
+    /str/startsWith url "https://api.github.com/" or /str/startsWith url "https://github.com/"
+
+private configureCurlAuth = fun R: Region, cmd: ptr $Rc (/process/Command R), url: ptr $Ru slice U8 -> ()
+    with [
+        /mem/ReadWrite Rc
+        /mem/Read Ru
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /host/Interop
+        /ctrl/Err
+    ].
+        unless isGitHubUrl url. return
+        tok_opt : opt ptr 'Constant slice U8 = (/host/envGet "GITHUB_TOKEN") catch null
+        when tok_opt is val tok, tok.len > 0.
+            ;; Pass Authorization via stdin config (`-K -`) so GITHUB_TOKEN never appears in process argv
+            cfg = local (OwnedStr R).empty
+            defer cfg.deinit ()
+            cfg.appendSlice "header = \"Authorization: Bearer "
+            i = local USize 0
+            while i < tok.len.
+                ch = tok[i]
+                when ch == U8 '"' or ch == U8 '\\'. cfg.append (U8 '\\')
+                when ch >= 0x20. cfg.append ch
+                i <- i + 1
+            cfg.appendSlice "\"\n"
+            cmd.arg "-K"
+            cmd.arg "-"
+            cmd.setStdin (cfg.slice ())
+
+public distServerOpt = fun () -> opt ptr 'Constant slice U8 with [/host/Interop].
+    env_s : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_DIST_SERVER") catch null
+    when env_s is val s, s.len > 0. return s
+    null
+
+private stripFileScheme = fun url: ptr $Ru slice U8 -> opt (ptr Ru slice U8) with [/mem/Read Ru].
+    when /str/startsWith url "file://".
+        return url[7 ..< url.len]
+    null
+
+;;; Downloads `url` (HTTP/HTTPS via `curl`, or local `file://`) into `dst_path`.
+public downloadFile = fun R: Region, url: ptr $Ru slice U8, dst_path: ptr $Rd slice U8 -> ()
+    with [
+        /mem/Read Ru
+        /mem/Read Rd
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        when stripFileScheme url is val local_p.
+            unless /fs/exists R local_p.
+                /ctrl/fail 'DownloadFailed "local release file not found"
+            /fs/copyFile R local_p dst_path
+            return
+
+        curl_prog : ptr 'Constant slice U8 = if p/isWindows (). "curl.exe" else "curl"
+        cmd = local (/process/Command R).init curl_prog
+        defer cmd.deinit ()
+        cmd.arg "-fsSL"
+        cmd.arg "--retry"
+        cmd.arg "3"
+        ua = local (OwnedStr R).empty
+        defer ua.deinit ()
+        ua.appendSlice "User-Agent: tessup/"
+        ua.appendSlice p/tessup_version
+        cmd.arg "-H"
+        cmd.arg (ua.slice ())
+        configureCurlAuth R @cmd url
+        cmd.arg "-o"
+        cmd.arg dst_path
+        cmd.arg "--"
+        cmd.arg url
+        cap = local cmd.runCaptureExt ()
+        defer cap.deinit ()
+        when cap.exit_code != 0.
+            when cap.stderr.len > 0.
+                /io/stderr.writeAll cap.stderr
+            /ctrl/fail 'DownloadFailed "curl download failed"
+
+;;; Fetches UTF-8 text from `url` (HTTP/HTTPS via `curl` or `file://`).
+public fetchText = fun R: Region, url: ptr $Ru slice U8 -> OwnedStr R
+    with [
+        /mem/Read Ru
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        when stripFileScheme url is val local_p.
+            bytes = /fs/readFile R local_p
+            defer when bytes.len > 0. /mem/free bytes
+            return p/ownedFromSlice R bytes
+
+        curl_prog : ptr 'Constant slice U8 = if p/isWindows (). "curl.exe" else "curl"
+        cmd = local (/process/Command R).init curl_prog
+        defer cmd.deinit ()
+        cmd.arg "-fsSL"
+        cmd.arg "--retry"
+        cmd.arg "3"
+        cmd.arg "-H"
+        cmd.arg "Accept: application/vnd.github+json"
+        ua = local (OwnedStr R).empty
+        defer ua.deinit ()
+        ua.appendSlice "User-Agent: tessup/"
+        ua.appendSlice p/tessup_version
+        cmd.arg "-H"
+        cmd.arg (ua.slice ())
+        configureCurlAuth R @cmd url
+        cmd.arg "--"
+        cmd.arg url
+        cap = local cmd.runCaptureExtSized 4_194_304
+        defer cap.deinit ()
+        when cap.exit_code != 0.
+            when cap.stderr.len > 0.
+                /io/stderr.writeAll cap.stderr
+            /ctrl/fail 'FetchFailed "failed to query release metadata"
+        p/ownedFromSlice R cap.stdout
+
+private toLowerHex = fun ch: U8 -> U8.
+    if ch >= U8 'A' and ch <= U8 'F'. ch + (U8 'a' - U8 'A') else ch
+
+;;; Parses the 64-char hex digest from a `.sha256` file and verifies it against `file_path`.
+public verifySha256 = fun R: Region, file_path: ptr $Rf slice U8, sha_path: ptr $Rs slice U8 -> ()
+    with [/mem/Read Rf, /mem/Read Rs, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
+        sha_bytes = /fs/readFile R sha_path
+        defer when sha_bytes.len > 0. /mem/free sha_bytes
+        trimmed = /str/trim sha_bytes
+        tok_end = local USize 0
+        while
+            tok_end < trimmed.len
+            trimmed[tok_end] != U8 ' '
+            trimmed[tok_end] != U8 '\t'
+            trimmed[tok_end] != U8 '\r'
+            trimmed[tok_end] != U8 '\n'
+        .
+            tok_end <- tok_end + 1
+        expected = trimmed[0 ..< tok_end]
+        when expected.len != 64.
+            /ctrl/fail 'ChecksumInvalid "malformed .sha256 file (expected 64 hex characters)"
+
+        file_bytes = /fs/readFile R file_path
+        defer when file_bytes.len > 0. /mem/free file_bytes
+        actual_arr = local /hash/sha256Hex file_bytes
+        i = local USize 0
+        while i < 64.
+            when toLowerHex expected[i] != toLowerHex actual_arr[i].
+                /ctrl/fail 'ChecksumMismatch "SHA-256 checksum mismatch"
+            i <- i + 1
+
+private isSafeArchiveEntryPath = fun entry: ptr $Re slice U8 -> Bool with [/mem/Read Re].
+    when entry.len == 0. return true
+    when entry[0] == U8 '/' or entry[0] == U8 '\\'. return false
+    when entry.len >= 2 and entry[1] == U8 ':'. return false
+    i = local USize 0
+    while i < entry.len.
+        while i < entry.len, entry[i] == U8 '/' or entry[i] == U8 '\\'. i <- i + 1
+        start : USize = i
+        while i < entry.len, entry[i] != U8 '/' and entry[i] != U8 '\\'. i <- i + 1
+        when i - start == 2 and entry[start] == U8 '.' and entry[start + 1] == U8 '.'.
+            return false
+    true
+
+private validateArchiveListing = fun listing: ptr $Rl slice U8 -> () with [/mem/Read Rl, /ctrl/Err].
+    pos = local USize 0
+    while pos < listing.len.
+        start : USize = pos
+        while pos < listing.len and listing[pos] != U8 '\n'. pos <- pos + 1
+        line = /str/trim listing[start ..< pos]
+        when pos < listing.len. pos <- pos + 1
+        when line.len > 0.
+            unless isSafeArchiveEntryPath line.
+                /ctrl/fail 'UnsafeArchive "release archive contains unsafe path traversal entry"
+
+;;; Extracts a `.tar.gz` or `.zip` release archive into `dst_dir` after validating entry paths.
+public extractArchive = fun R: Region, archive_path: ptr $Ra slice U8, dst_dir: ptr $Rd slice U8 -> ()
+    with [
+        /mem/Read Ra
+        /mem/Read Rd
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsWrite R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        /fs/mkdir R dst_dir
+        is_zip = /str/endsWith archive_path ".zip"
+        when is_zip and not p/isWindows ().
+            lcmd = local (/process/Command R).init "unzip"
+            defer lcmd.deinit ()
+            lcmd.arg "-Z1"
+            lcmd.arg "--"
+            lcmd.arg archive_path
+            lcap = local lcmd.runCaptureExt ()
+            defer lcap.deinit ()
+            when lcap.exit_code != 0.
+                /ctrl/fail 'ExtractFailed "failed to inspect zip archive entries"
+            validateArchiveListing lcap.stdout
+
+            cmd = local (/process/Command R).init "unzip"
+            defer cmd.deinit ()
+            cmd.arg "-q"
+            cmd.arg "-d"
+            cmd.arg dst_dir
+            cmd.arg "--"
+            cmd.arg archive_path
+            cap = local cmd.runCaptureExt ()
+            defer cap.deinit ()
+            when cap.exit_code != 0.
+                when cap.stderr.len > 0. /io/stderr.writeAll cap.stderr
+                /ctrl/fail 'ExtractFailed "failed to extract zip archive"
+            return
+
+        tar_prog = local (OwnedStr R).empty
+        defer tar_prog.deinit ()
+        if p/isWindows ().
+            sysroot = (/host/envGet "SystemRoot") catch ""
+            if sysroot.len > 0.
+                tar_prog.appendSlice sysroot
+                tar_prog.appendSlice "\\System32\\tar.exe"
+            else
+                tar_prog.appendSlice "tar.exe"
+        else
+            tar_prog.appendSlice "tar"
+
+        lcmd = local (/process/Command R).init (tar_prog.slice ())
+        defer lcmd.deinit ()
+        lcmd.arg (if is_zip. "-tf" else "-tzf")
+        lcmd.arg archive_path
+        lcap = local lcmd.runCaptureExt ()
+        defer lcap.deinit ()
+        when lcap.exit_code != 0.
+            /ctrl/fail 'ExtractFailed "failed to inspect release archive entries"
+        validateArchiveListing lcap.stdout
+
+        cmd = local (/process/Command R).init (tar_prog.slice ())
+        defer cmd.deinit ()
+        if is_zip.
+            cmd.arg "-xf"
+        else
+            cmd.arg "-xzf"
+        cmd.arg archive_path
+        cmd.arg "-C"
+        cmd.arg dst_dir
+        cap = local cmd.runCaptureExt ()
+        defer cap.deinit ()
+        when cap.exit_code != 0.
+            when cap.stderr.len > 0. /io/stderr.writeAll cap.stderr
+            /ctrl/fail 'ExtractFailed "failed to extract release archive"
+
+public ReleaseInfo = fun R: Region -> Type.
+    newtype struct {
+        .tag: OwnedStr R = (OwnedStr R).empty
+        .version: OwnedStr R = (OwnedStr R).empty
+        .asset_name: OwnedStr R = (OwnedStr R).empty
+        .asset_url: OwnedStr R = (OwnedStr R).empty
+        .sha_url: OwnedStr R = (OwnedStr R).empty
+    } with
+        deinit = fun self: ptr $R2 Self -> () with [/mem/ReadWrite R2, /mem/Alloc R].
+            self.tag.deinit ()
+            self.version.deinit ()
+            self.asset_name.deinit ()
+            self.asset_url.deinit ()
+            self.sha_url.deinit ()
+
+private parseLatestTagFromJson = fun R: Region, json_bytes: ptr $Rj slice U8 -> OwnedStr R
+    with [/mem/Read Rj, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        doc = local /json/parse R json_bytes
+        defer doc.deinit ()
+        root = doc.root ()
+        tag_id = (doc.getField root "tag_name") orelse /ctrl/fail 'ReleaseMetaInvalid "release JSON missing tag_name"
+        tag_sl = doc.asStr tag_id
+        when tag_sl.len == 0. /ctrl/fail 'ReleaseMetaInvalid "release JSON has empty tag_name"
+        p/ownedFromSlice R tag_sl
+
+;;; Resolves download URLs for a toolchain release (`latest`, `nightly`, or `0.1.0`/`v0.1.0`).
+public resolveToolchainRelease = fun R: Region, requested: ptr $Rq slice U8 -> ReleaseInfo R
+    with [
+        /mem/Read Rq
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        repo = distRepo ()
+        triple = p/platformTriple ()
+        ext = p/archiveExt ()
+
+        tag = local (OwnedStr R).empty
+        ok = local false
+        defer when not ok. tag.deinit ()
+
+        if /str/eql requested "latest".
+            meta_url = local (OwnedStr R).empty
+            defer meta_url.deinit ()
+            if distServerOpt () is val srv.
+                meta_url.appendSlice srv
+                unless /str/endsWith srv "/". meta_url.append (U8 '/')
+                meta_url.appendSlice "latest.json"
+            else
+                meta_url.appendSlice "https://api.github.com/repos/"
+                meta_url.appendSlice repo
+                meta_url.appendSlice "/releases/latest"
+            body = local fetchText R (meta_url.slice ())
+            defer body.deinit ()
+            t = parseLatestTagFromJson R (body.slice ())
+            tag <- t
+        else
+            t = p/releaseTagFor R requested
+            tag <- t
+
+        ver = p/ownedFromSlice R (p/normalizeToolchainName (tag.slice ()))
+
+        asset_name = local (OwnedStr R).empty
+        asset_name.appendSlice "tess-"
+        asset_name.appendSlice (tag.slice ())
+        asset_name.appendSlice "-"
+        asset_name.appendSlice triple
+        asset_name.appendSlice ext
+
+        asset_url = local (OwnedStr R).empty
+        if distServerOpt () is val srv2.
+            asset_url.appendSlice srv2
+            unless /str/endsWith srv2 "/". asset_url.append (U8 '/')
+            asset_url.appendSlice (tag.slice ())
+            asset_url.append (U8 '/')
+            asset_url.appendSlice (asset_name.slice ())
+        else
+            asset_url.appendSlice "https://github.com/"
+            asset_url.appendSlice repo
+            asset_url.appendSlice "/releases/download/"
+            asset_url.appendSlice (tag.slice ())
+            asset_url.append (U8 '/')
+            asset_url.appendSlice (asset_name.slice ())
+
+        sha_url = local p/ownedFromSlice R (asset_url.slice ())
+        sha_url.appendSlice ".sha256"
+
+        ok <- true
+        (ReleaseInfo R){
+            .tag = tag
+            .version = ver
+            .asset_name = asset_name
+            .asset_url = asset_url
+            .sha_url = sha_url
+        }
+
+;;; Resolves download URLs for the latest `tessup` binary itself.
+public resolveTessupRelease = fun R: Region -> ReleaseInfo R
+    with [
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        repo = selfRepo ()
+        triple = p/platformTriple ()
+
+        meta_url = local (OwnedStr R).empty
+        defer meta_url.deinit ()
+        if distServerOpt () is val srv.
+            meta_url.appendSlice srv
+            unless /str/endsWith srv "/". meta_url.append (U8 '/')
+            meta_url.appendSlice "latest.json"
+        else
+            meta_url.appendSlice "https://api.github.com/repos/"
+            meta_url.appendSlice repo
+            meta_url.appendSlice "/releases/latest"
+
+        body = local fetchText R (meta_url.slice ())
+        defer body.deinit ()
+        tag = local parseLatestTagFromJson R (body.slice ())
+        ver = p/ownedFromSlice R (p/normalizeToolchainName (tag.slice ()))
+
+        asset_name = local (OwnedStr R).empty
+        asset_name.appendSlice "tessup-"
+        asset_name.appendSlice triple
+        when p/isWindows (). asset_name.appendSlice ".exe"
+
+        asset_url = local (OwnedStr R).empty
+        if distServerOpt () is val srv2.
+            asset_url.appendSlice srv2
+            unless /str/endsWith srv2 "/". asset_url.append (U8 '/')
+            asset_url.appendSlice (tag.slice ())
+            asset_url.append (U8 '/')
+            asset_url.appendSlice (asset_name.slice ())
+        else
+            asset_url.appendSlice "https://github.com/"
+            asset_url.appendSlice repo
+            asset_url.appendSlice "/releases/download/"
+            asset_url.appendSlice (tag.slice ())
+            asset_url.append (U8 '/')
+            asset_url.appendSlice (asset_name.slice ())
+
+        sha_url = local p/ownedFromSlice R (asset_url.slice ())
+        sha_url.appendSlice ".sha256"
+
+        (ReleaseInfo R){
+            .tag = tag
+            .version = ver
+            .asset_name = asset_name
+            .asset_url = asset_url
+            .sha_url = sha_url
+        }
+
+;;; Lists available release tags from GitHub Releases (or `$TESSUP_DIST_SERVER/releases.json`).
+public fetchRemoteReleaseTags = fun R: Region, out: ptr $Ro (/mem/ArrayList R (OwnedStr R)) -> ()
+    with [
+        /mem/ReadWrite Ro
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        repo = distRepo ()
+        url = local (OwnedStr R).empty
+        defer url.deinit ()
+        if distServerOpt () is val srv.
+            url.appendSlice srv
+            unless /str/endsWith srv "/". url.append (U8 '/')
+            url.appendSlice "releases.json"
+        else
+            url.appendSlice "https://api.github.com/repos/"
+            url.appendSlice repo
+            url.appendSlice "/releases?per_page=25"
+
+        body = local fetchText R (url.slice ())
+        defer body.deinit ()
+        doc = local /json/parse R (body.slice ())
+        defer doc.deinit ()
+        root = doc.root ()
+        when doc.kind root != .array.
+            /ctrl/fail 'ReleaseMetaInvalid "expected JSON array of releases"
+        n = doc.arrayLen root
+        i = local USize 0
+        while i < n.
+            item = doc.arrayGet root i
+            when doc.kind item == .object.
+                when (doc.getField item "tag_name" catch null) is val tid.
+                    when (doc.kind tid catch .null) == .string.
+                        ts = (doc.asStr tid) catch /mem/emptySlice R U8
+                        when ts.len > 0.
+                            out.append (p/ownedFromSlice R ts)
+            i <- i + 1

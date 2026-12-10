@@ -1,0 +1,50 @@
+;;; Unit tests for `tessup` path resolution, version normalization, and `.tess-version` parsing
+
+p = ~/paths
+
+test toolchain_name_validation_and_normalization = fun () -> () with [/ctrl/Err].
+    /testing/expect. p/isValidToolchainName "0.1.0"
+    /testing/expect. p/isValidToolchainName "nightly"
+    /testing/expect. p/isValidToolchainName "dev-local"
+    /testing/expect. not p/isValidToolchainName ""
+    /testing/expect. not p/isValidToolchainName "."
+    /testing/expect. not p/isValidToolchainName ".."
+    /testing/expect. not p/isValidToolchainName "../evil"
+    /testing/expect. not p/isValidToolchainName "a/b"
+    /testing/expect. not p/isValidToolchainName "a\\b"
+    /testing/expect. not p/isValidToolchainName "bad name"
+
+    /testing/expectEqualStrings "0.1.0" (p/normalizeToolchainName "v0.1.0")
+    /testing/expectEqualStrings "0.1.0" (p/normalizeToolchainName "0.1.0")
+    /testing/expectEqualStrings "nightly" (p/normalizeToolchainName "nightly")
+    /testing/expectEqualStrings "vdev" (p/normalizeToolchainName "vdev")
+
+test release_tag_formatting = fun () -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
+    /c/c_allocator.run. fun ().
+        t1 = local p/releaseTagFor 'C "0.1.0"
+        defer t1.deinit ()
+        /testing/expectEqualStrings "v0.1.0" (t1.slice ())
+
+        t2 = local p/releaseTagFor 'C "v0.2.3"
+        defer t2.deinit ()
+        /testing/expectEqualStrings "v0.2.3" (t2.slice ())
+
+        t3 = local p/releaseTagFor 'C "nightly"
+        defer t3.deinit ()
+        /testing/expectEqualStrings "nightly" (t3.slice ())
+
+test parse_version_file_content = fun () -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
+    /c/c_allocator.run. fun ().
+        v1 = p/parseVersionFileContent 'C "# pin compiler version\n\n  v0.1.0  \n"
+        match v1.
+            val s0 => do
+                s = local s0
+                defer s.deinit ()
+                /testing/expectEqualStrings "0.1.0" (s.slice ())
+            null => /testing/expect false
+
+        v2 = p/parseVersionFileContent 'C "# comment only\n   \n"
+        /testing/expect (v2 is null)
+
+        v3 = p/parseVersionFileContent 'C "../escape\n"
+        /testing/expect (v3 is null)

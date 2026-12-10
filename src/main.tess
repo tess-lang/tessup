@@ -1,0 +1,917 @@
+;;; tessup — Toolchain installer and manager for the Tess programming language
+;;;
+;;; Multi-call binary:
+;;; - Invoked as `tess` (`tess.exe`): transparent proxy to the active toolchain's `bin/tess`.
+;;; - Invoked as `tessup` (`tessup.exe`): manages installed toolchains under `$TESSUP_HOME` (default `~/.tess`).
+
+p = ~/paths
+dl = ~/download
+
+private OwnedStr = p/OwnedStr
+private tessup_version : ptr 'Constant slice U8 = p/tessup_version
+
+private removeToolchainPath = fun R: Region, path: ptr $Rp slice U8 -> Bool
+    with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /fs/FsWrite R, /ctrl/Err].
+        lst_opt : opt /fs/FileStat = (/fs/lstat R path) catch null
+        lst = lst_opt orelse return false
+        if lst.kind == .symlink.
+            (/fs/remove R path) catch return false
+            true
+        else
+            /fs/removeTree R path catch false
+
+private eqlAsciiCaseInsensitive = fun a: ptr $Ra slice U8, b: ptr $Rb slice U8 -> Bool
+    with [/mem/Read Ra, /mem/Read Rb].
+        when a.len != b.len. return false
+        i = local USize 0
+        while i < a.len.
+            ca = if a[i] >= U8 'A' and a[i] <= U8 'Z'. a[i] + 32 else a[i]
+            cb = if b[i] >= U8 'A' and b[i] <= U8 'Z'. b[i] + 32 else b[i]
+            when ca != cb. return false
+            i <- i + 1
+        true
+
+private printUsage = fun () -> () with [/host/Interop].
+    /io/stdout.writeAll "tessup "
+    /io/stdout.println tessup_version
+    /io/stdout.writeAll "Toolchain manager for the Tess programming language\n\n"
+    /io/stdout.writeAll "Usage:\n"
+    /io/stdout.writeAll "  tessup <command> [options]\n"
+    /io/stdout.writeAll "  tess [+<toolchain>] <args...>\n\n"
+    /io/stdout.writeAll "Commands:\n"
+    /io/stdout.writeAll "  install [version]         Install a toolchain (`latest`, `nightly`, or e.g. `0.1.0`)\n"
+    /io/stdout.writeAll "                            Supports `--from <archive|dir>`, `--default`, `--force`\n"
+    /io/stdout.writeAll "  update [toolchain]        Update installed toolchain(s) (default: `latest`)\n"
+    /io/stdout.writeAll "  default [toolchain]       Show or set the default toolchain\n"
+    /io/stdout.writeAll "  list [--remote]           List installed toolchains (or available releases)\n"
+    /io/stdout.writeAll "  show                      Show active toolchain, home dir, and installed toolchains\n"
+    /io/stdout.writeAll "  which                     Print the resolved path to the active `tess` binary\n"
+    /io/stdout.writeAll "  link <name> <path>        Link a local Tess dist directory as a named toolchain\n"
+    /io/stdout.writeAll "  run <toolchain> <args..>  Run `tess` using a specific installed toolchain\n"
+    /io/stdout.writeAll "  uninstall <toolchain>     Remove an installed or linked toolchain\n"
+    /io/stdout.writeAll "  setup                     Initialize `$TESSUP_HOME` and install the `tess` proxy\n"
+    /io/stdout.writeAll "  self-update               Update `tessup` itself to the latest release\n"
+    /io/stdout.writeAll "  self-uninstall [--yes]    Uninstall `tessup` and all managed toolchains\n"
+    /io/stdout.writeAll "  version                   Print `tessup` version\n"
+    /io/stdout.writeAll "  help                      Print this help message\n\n"
+    /io/stdout.writeAll "Environment:\n"
+    /io/stdout.writeAll "  TESSUP_HOME               Override toolchain home directory (default `~/.tess`)\n"
+    /io/stdout.writeAll "  TESSUP_TOOLCHAIN          Override active toolchain for the current shell\n"
+    /io/stdout.writeAll "  TESSUP_REPO               Override compiler GitHub repo (default `tess-lang/tess`)\n"
+    /io/stdout.writeAll "  TESSUP_SELF_REPO          Override tessup GitHub repo (default `tess-lang/tessup`)\n"
+    /io/stdout.writeAll "  TESSUP_DIST_SERVER        Override release download base URL (supports `file://`)\n"
+
+private eprintln = fun msg: ptr $Rm slice U8 -> () with [/mem/Read Rm, /host/Interop].
+    /io/stderr.writeAll "error: "
+    /io/stderr.println msg
+
+private installProxyBin = fun R: Region, home: ptr $Rh slice U8 -> ()
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /host/Interop
+        /ctrl/Err
+    ].
+        p/ensureHomeDirs R home
+        bin_dir = local p/join2 R home "bin"
+        defer bin_dir.deinit ()
+        tu_path = local p/join2 R (bin_dir.slice ()) (p/exeName "tessup")
+        defer tu_path.deinit ()
+        proxy_path = local p/join2 R (bin_dir.slice ()) (p/exeName "tess")
+        defer proxy_path.deinit ()
+
+        ;; Ensure `tessup` binary itself is installed in `$TESSUP_HOME/bin/`
+        self_opt : opt ptr R slice U8 = (/fs/realpath R "/proc/self/exe") catch null
+        when self_opt is val self_p.
+            defer when self_p.len > 0. /mem/free self_p
+            tu_real_opt : opt ptr R slice U8 = (/fs/realpath R (tu_path.slice ())) catch null
+            same = local false
+            when tu_real_opt is val tr.
+                same <- /str/eql self_p tr
+                when tr.len > 0. /mem/free tr
+            unless same.
+                tmp_tu = local p/ownedFromSlice R (tu_path.slice ())
+                defer tmp_tu.deinit ()
+                tmp_tu.appendSlice ".new"
+                /fs/copyFile R self_p (tmp_tu.slice ())
+                /fs/setExecutable (tmp_tu.slice ())
+                /fs/rename R (tmp_tu.slice ()) (tu_path.slice ())
+
+        ;; Create `bin/tess` proxy -> `tessup` (symlink on Unix, copy on Windows)
+        if p/isWindows ().
+            tmp_px = local p/ownedFromSlice R (proxy_path.slice ())
+            defer tmp_px.deinit ()
+            tmp_px.appendSlice ".new"
+            /fs/copyFile R (tu_path.slice ()) (tmp_px.slice ())
+            /fs/setExecutable (tmp_px.slice ())
+            /fs/rename R (tmp_px.slice ()) (proxy_path.slice ())
+        else
+            (/fs/remove R (proxy_path.slice ())) catch ()
+            /fs/symlink "tessup" (proxy_path.slice ())
+
+private validateToolchainDir = fun R: Region, dir: ptr $Rd slice U8 -> ()
+    with [/mem/Read Rd, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
+        bin_p = local p/join3 R dir "bin" (p/exeName "tess")
+        defer bin_p.deinit ()
+        unless /fs/exists R (bin_p.slice ()).
+            /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing bin/tess"
+        std_p = local p/join3 R dir "std" "io.tess"
+        defer std_p.deinit ()
+        unless /fs/exists R (std_p.slice ()).
+            /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing std/"
+
+private collectInstalledToolchains = fun R: Region, home: ptr $Rh slice U8, out: ptr $Ro (/mem/ArrayList R (OwnedStr R)) -> ()
+    with [/mem/Read Rh, /mem/ReadWrite Ro, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
+        tdir = local p/join2 R home "toolchains"
+        defer tdir.deinit ()
+        unless /fs/exists R (tdir.slice ()). return
+        packed_opt : opt ptr R slice U8 = (/fs/readDirPacked R (tdir.slice ())) catch null
+        packed = packed_opt orelse return
+        defer when packed.len > 0. /mem/free packed
+        it = local /fs/dirIter packed
+        while it.next () is val name.
+            when p/isValidToolchainName name.
+                out.append (p/ownedFromSlice R name)
+
+private freeOwnedList = fun list: ptr $Rl (/mem/ArrayList $R (OwnedStr R)) -> ()
+    with [/mem/ReadWrite Rl, /mem/ReadWrite R, /mem/Alloc R].
+        sl = list.slice ()
+        i = local USize 0
+        while i < sl.len.
+            sl[i].deinit ()
+            i <- i + 1
+        list.deinit ()
+
+private runProxy = fun R: Region -> I32
+    with [
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        home = local p/resolveHomeDir R
+        defer home.deinit ()
+
+        argc = /host/argsCount ()
+        arg_start = local USize 0
+        cli_ov = local (opt ptr 'Constant slice U8) null
+        when argc >= 1.
+            a0 = /host/arg 0
+            when a0.len >= 2 and a0[0] == U8 '+'.
+                cli_ov <- a0[1 ..< a0.len]
+                arg_start <- 1
+
+        active = local p/resolveActiveToolchain R (home.slice ()) cli_ov
+        defer active.deinit ()
+
+        when active.reason == .none or active.name.len () == 0.
+            eprintln "no default Tess toolchain configured"
+            /io/stderr.println "hint: run `tessup install latest` or `tessup default <toolchain>`"
+            return I32 1
+
+        tc_bin = local p/resolveToolchainTessBin R (home.slice ()) (active.name.slice ())
+        defer tc_bin.deinit ()
+        unless /fs/exists R (tc_bin.slice ()).
+            /io/stderr.writeAll "error: Tess toolchain `"
+            /io/stderr.writeAll (active.name.slice ())
+            /io/stderr.println "` is not installed"
+            /io/stderr.writeAll "hint: run `tessup install "
+            /io/stderr.writeAll (active.name.slice ())
+            /io/stderr.println "`"
+            return I32 1
+
+        cmd = local (/process/Command R).init (tc_bin.slice ())
+        defer cmd.deinit ()
+        i = local arg_start
+        while i < argc.
+            cmd.arg (/host/arg i)
+            i <- i + 1
+        cmd.runExt ()
+
+private installFromLocalPath = fun
+    R: Region
+    home: ptr $Rh slice U8
+    tc_name: ptr $Rn slice U8
+    src_path: ptr $Rs slice U8
+    force: Bool
+    set_default: Bool
+-> I32 with [
+    /mem/Read Rh
+    /mem/Read Rn
+    /mem/Read Rs
+    /mem/ReadWrite R
+    /mem/Alloc R
+    /fs/FsRead R
+    /fs/FsWrite R
+    /process/Process R
+    /host/Interop
+    /ctrl/Err
+].
+    unless p/isValidToolchainName tc_name.
+        eprintln "invalid toolchain name"
+        return I32 2
+
+    p/ensureHomeDirs R home
+    dst_dir = local p/join3 R home "toolchains" tc_name
+    defer dst_dir.deinit ()
+    when /fs/exists R (dst_dir.slice ()), not force.
+        /io/stdout.writeAll "info: toolchain `"
+        /io/stdout.writeAll tc_name
+        /io/stdout.println "` is already installed (pass `--force` to reinstall)"
+        when set_default.
+            p/writeDefaultToolchain R home tc_name
+        return I32 0
+
+    stage_name = local (OwnedStr R).empty
+    defer stage_name.deinit ()
+    stage_name.appendSlice "install-"
+    ntmp = local [U8 0] ** 32
+    nsl = (/str/formatUInt ntmp[0 ..< 32] (/instr/castWrap U64 (/host/clockNow ()))) catch unreachable
+    stage_name.appendSlice nsl
+    stage_dir = local p/join3 R home "tmp" (stage_name.slice ())
+    defer do
+        /fs/removeTree R (stage_dir.slice ()) catch false
+        stage_dir.deinit ()
+
+    is_archive = /str/endsWith src_path ".tar.gz" or /str/endsWith src_path ".tgz" or /str/endsWith src_path ".zip"
+    if is_archive.
+        sha_cand = local p/ownedFromSlice R src_path
+        defer sha_cand.deinit ()
+        sha_cand.appendSlice ".sha256"
+        when /fs/exists R (sha_cand.slice ()).
+            /io/stdout.println "info: verifying SHA-256 checksum"
+            dl/verifySha256 R src_path (sha_cand.slice ())
+        /io/stdout.writeAll "info: extracting "
+        /io/stdout.println src_path
+        dl/extractArchive R src_path (stage_dir.slice ())
+    else
+        /io/stdout.writeAll "info: copying toolchain from "
+        /io/stdout.println src_path
+        /fs/copyDirRecursive R src_path (stage_dir.slice ())
+
+    validateToolchainDir R (stage_dir.slice ())
+
+    ;; Ensure bin/tess is executable
+    staged_bin = local p/join3 R (stage_dir.slice ()) "bin" (p/exeName "tess")
+    defer staged_bin.deinit ()
+    /fs/setExecutable (staged_bin.slice ())
+
+    ;; Atomic swap into `$TESSUP_HOME/toolchains/<name>` (never traverses existing symlinks)
+    _ = removeToolchainPath R (dst_dir.slice ())
+    /fs/rename R (stage_dir.slice ()) (dst_dir.slice ())
+
+    installProxyBin R home
+
+    cur_def = p/readDefaultToolchain R home
+    has_def = local false
+    when cur_def is val d0.
+        d = local d0
+        has_def <- d.len () > 0
+        d.deinit ()
+    when set_default or not has_def.
+        p/writeDefaultToolchain R home tc_name
+        /io/stdout.writeAll "info: default toolchain set to `"
+        /io/stdout.writeAll tc_name
+        /io/stdout.println "`"
+
+    /io/stdout.writeAll "info: installed Tess toolchain `"
+    /io/stdout.writeAll tc_name
+    /io/stdout.println "`"
+    I32 0
+
+private cmdInstall = fun R: Region, home: ptr $Rh slice U8, start_idx: USize, force_default_reinstall: Bool -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        req = local (OwnedStr R).empty
+        defer req.deinit ()
+        from_path = local (OwnedStr R).empty
+        defer from_path.deinit ()
+        force = local force_default_reinstall
+        set_default = local false
+
+        i = local start_idx
+        while i < argc.
+            arg = /host/arg i
+            if /str/eql arg "--force" or /str/eql arg "-f".
+                force <- true
+            else if /str/eql arg "--default".
+                set_default <- true
+            else if /str/eql arg "--from".
+                i <- i + 1
+                when i >= argc.
+                    eprintln "missing path after `--from`"
+                    return I32 2
+                from_path.clear ()
+                from_path.appendSlice (/host/arg i)
+            else if /str/startsWith arg "--from=".
+                from_path.clear ()
+                from_path.appendSlice arg[7 ..< arg.len]
+            else if /str/startsWith arg "-".
+                eprintln "unknown option for `tessup install`"
+                return I32 2
+            else
+                req.clear ()
+                req.appendSlice arg
+            i <- i + 1
+
+        when req.len () == 0.
+            req.appendSlice "latest"
+
+        when from_path.len () > 0.
+            tc_name = p/normalizeToolchainName (req.slice ())
+            return installFromLocalPath R home tc_name (from_path.slice ()) force set_default
+
+        unless /str/eql (req.slice ()) "latest".
+            req_norm = p/normalizeToolchainName (req.slice ())
+            unless p/isValidToolchainName req_norm.
+                eprintln "invalid toolchain name"
+                return I32 2
+
+        /io/stdout.writeAll "info: resolving Tess release `"
+        /io/stdout.writeAll (req.slice ())
+        /io/stdout.println "`"
+        rel = local dl/resolveToolchainRelease R (req.slice ())
+        defer rel.deinit ()
+
+        tc_name = rel.version.slice ()
+        unless p/isValidToolchainName tc_name.
+            eprintln "release resolved to invalid toolchain name"
+            return I32 1
+
+        p/ensureHomeDirs R home
+        dst_dir = local p/join3 R home "toolchains" tc_name
+        defer dst_dir.deinit ()
+        when /fs/exists R (dst_dir.slice ()), not force.
+            /io/stdout.writeAll "info: toolchain `"
+            /io/stdout.writeAll tc_name
+            /io/stdout.println "` is already installed (pass `--force` to reinstall)"
+            when set_default.
+                p/writeDefaultToolchain R home tc_name
+            return I32 0
+
+        tmp_id = local (OwnedStr R).empty
+        defer tmp_id.deinit ()
+        tmp_id.appendSlice "dl-"
+        ntmp = local [U8 0] ** 32
+        nsl = (/str/formatUInt ntmp[0 ..< 32] (/instr/castWrap U64 (/host/clockNow ()))) catch unreachable
+        tmp_id.appendSlice nsl
+        work_dir = local p/join3 R home "tmp" (tmp_id.slice ())
+        defer do
+            /fs/removeTree R (work_dir.slice ()) catch false
+            work_dir.deinit ()
+        /fs/mkdir R (work_dir.slice ())
+
+        arc_path = local p/join2 R (work_dir.slice ()) (rel.asset_name.slice ())
+        defer arc_path.deinit ()
+        sha_path = local p/ownedFromSlice R (arc_path.slice ())
+        defer sha_path.deinit ()
+        sha_path.appendSlice ".sha256"
+
+        /io/stdout.writeAll "info: downloading "
+        /io/stdout.println (rel.asset_url.slice ())
+        dl/downloadFile R (rel.asset_url.slice ()) (arc_path.slice ())
+
+        /io/stdout.println "info: downloading SHA-256 checksum"
+        dl/downloadFile R (rel.sha_url.slice ()) (sha_path.slice ())
+
+        /io/stdout.println "info: verifying SHA-256 checksum"
+        dl/verifySha256 R (arc_path.slice ()) (sha_path.slice ())
+
+        extract_dir = local p/join2 R (work_dir.slice ()) "unpacked"
+        defer extract_dir.deinit ()
+        /io/stdout.writeAll "info: installing Tess "
+        /io/stdout.println tc_name
+        dl/extractArchive R (arc_path.slice ()) (extract_dir.slice ())
+        validateToolchainDir R (extract_dir.slice ())
+
+        staged_bin = local p/join3 R (extract_dir.slice ()) "bin" (p/exeName "tess")
+        defer staged_bin.deinit ()
+        /fs/setExecutable (staged_bin.slice ())
+
+        _ = removeToolchainPath R (dst_dir.slice ())
+        /fs/rename R (extract_dir.slice ()) (dst_dir.slice ())
+
+        installProxyBin R home
+
+        cur_def = p/readDefaultToolchain R home
+        has_def = local false
+        when cur_def is val d0.
+            d = local d0
+            has_def <- d.len () > 0
+            d.deinit ()
+        when set_default or not has_def.
+            p/writeDefaultToolchain R home tc_name
+            /io/stdout.writeAll "info: default toolchain set to `"
+            /io/stdout.writeAll tc_name
+            /io/stdout.println "`"
+
+        /io/stdout.writeAll "info: installed Tess `"
+        /io/stdout.writeAll tc_name
+        /io/stdout.println "`"
+        I32 0
+
+private cmdDefault = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        when argc < 2.
+            when p/readDefaultToolchain R home is val d0.
+                d = local d0
+                defer d.deinit ()
+                /io/stdout.println (d.slice ())
+                return I32 0
+            eprintln "no default toolchain configured"
+            return I32 1
+
+        raw_name = /host/arg 1
+        name = p/normalizeToolchainName raw_name
+        unless p/isValidToolchainName name.
+            eprintln "invalid toolchain name"
+            return I32 2
+
+        bin_p = local p/resolveToolchainTessBin R home name
+        defer bin_p.deinit ()
+        unless /fs/exists R (bin_p.slice ()).
+            /io/stderr.writeAll "error: toolchain `"
+            /io/stderr.writeAll name
+            /io/stderr.println "` is not installed"
+            return I32 1
+
+        p/writeDefaultToolchain R home name
+        /io/stdout.writeAll "info: default toolchain set to `"
+        /io/stdout.writeAll name
+        /io/stdout.println "`"
+        I32 0
+
+private cmdList = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        remote = local false
+        i = local USize 1
+        while i < argc.
+            when /str/eql (/host/arg i) "--remote" or /str/eql (/host/arg i) "-r".
+                remote <- true
+            i <- i + 1
+
+        when remote.
+            tags = local (/mem/ArrayList R (OwnedStr R)).empty
+            defer freeOwnedList @tags
+            dl/fetchRemoteReleaseTags R @tags
+            when tags.len () == 0.
+                /io/stdout.println "(no remote releases found)"
+                return I32 0
+            ti = local USize 0
+            while ti < tags.len ().
+                /io/stdout.println (p/normalizeToolchainName (tags[ti].slice ()))
+                ti <- ti + 1
+            return I32 0
+
+        installed = local (/mem/ArrayList R (OwnedStr R)).empty
+        defer freeOwnedList @installed
+        collectInstalledToolchains R home @installed
+
+        when installed.len () == 0.
+            /io/stdout.println "no installed toolchains"
+            return I32 0
+
+        def_opt = p/readDefaultToolchain R home
+        def_buf = local (OwnedStr R).empty
+        defer def_buf.deinit ()
+        when def_opt is val d0.
+            d = local d0
+            def_buf.appendSlice (d.slice ())
+            d.deinit ()
+
+        no_ov : opt ptr 'Constant slice U8 = null
+        active = local p/resolveActiveToolchain R home no_ov
+        defer active.deinit ()
+
+        j = local USize 0
+        while j < installed.len ().
+            nm = installed[j].slice ()
+            /io/stdout.writeAll nm
+            is_def = def_buf.len () > 0 and /str/eql nm (def_buf.slice ())
+            is_act = active.name.len () > 0 and /str/eql nm (active.name.slice ())
+            if is_def and is_act. /io/stdout.writeAll " (default, active)"
+            else if is_def. /io/stdout.writeAll " (default)"
+            else if is_act. /io/stdout.writeAll " (active)"
+            else ()
+            /io/stdout.writeAll "\n"
+            j <- j + 1
+        I32 0
+
+private cmdShow = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
+        /io/stdout.writeAll "Default host: "
+        /io/stdout.println (p/platformTriple ())
+        /io/stdout.writeAll "tessup home:  "
+        /io/stdout.println home
+        /io/stdout.writeAll "\ninstalled toolchains\n--------------------\n"
+
+        installed = local (/mem/ArrayList R (OwnedStr R)).empty
+        defer freeOwnedList @installed
+        collectInstalledToolchains R home @installed
+
+        def_opt = p/readDefaultToolchain R home
+        def_buf = local (OwnedStr R).empty
+        defer def_buf.deinit ()
+        when def_opt is val d0.
+            d = local d0
+            def_buf.appendSlice (d.slice ())
+            d.deinit ()
+
+        no_ov : opt ptr 'Constant slice U8 = null
+        active = local p/resolveActiveToolchain R home no_ov
+        defer active.deinit ()
+
+        if installed.len () == 0.
+            /io/stdout.println "(none)"
+        else
+            i = local USize 0
+            while i < installed.len ().
+                nm = installed[i].slice ()
+                /io/stdout.writeAll nm
+                when def_buf.len () > 0 and /str/eql nm (def_buf.slice ()).
+                    /io/stdout.writeAll " (default)"
+                /io/stdout.writeAll "\n"
+                i <- i + 1
+
+        /io/stdout.writeAll "\nactive toolchain\n----------------\n"
+        if active.reason == .none or active.name.len () == 0.
+            /io/stdout.println "no active toolchain"
+        else
+            /io/stdout.writeAll (active.name.slice ())
+            match active.reason.
+                .cli_override => /io/stdout.println " (overridden on command line)"
+                .env_var => /io/stdout.println " (overridden by TESSUP_TOOLCHAIN)"
+                .version_file => do
+                    /io/stdout.writeAll " (overridden by "
+                    /io/stdout.writeAll (active.source_detail.slice ())
+                    /io/stdout.println ")"
+                .default_setting => /io/stdout.println " (default)"
+                .none => /io/stdout.writeAll "\n"
+            bin_p = local p/resolveToolchainTessBin R home (active.name.slice ())
+            defer bin_p.deinit ()
+            /io/stdout.writeAll "binary: "
+            /io/stdout.println (bin_p.slice ())
+        I32 0
+
+private cmdWhich = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
+        no_ov : opt ptr 'Constant slice U8 = null
+        active = local p/resolveActiveToolchain R home no_ov
+        defer active.deinit ()
+        when active.reason == .none or active.name.len () == 0.
+            eprintln "no active toolchain configured"
+            return I32 1
+        bin_p = local p/resolveToolchainTessBin R home (active.name.slice ())
+        defer bin_p.deinit ()
+        unless /fs/exists R (bin_p.slice ()).
+            eprintln "active toolchain binary does not exist"
+            return I32 1
+        /io/stdout.println (bin_p.slice ())
+        I32 0
+
+private cmdLink = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        when argc < 3.
+            eprintln "usage: tessup link <name> <path-to-dist-dir>"
+            return I32 2
+        name = p/normalizeToolchainName (/host/arg 1)
+        target_raw = /host/arg 2
+        unless p/isValidToolchainName name.
+            eprintln "invalid toolchain name"
+            return I32 2
+
+        target_real = /fs/realpath R target_raw
+        defer when target_real.len > 0. /mem/free target_real
+        validateToolchainDir R target_real
+
+        p/ensureHomeDirs R home
+        dst = local p/join3 R home "toolchains" name
+        defer dst.deinit ()
+        _ = removeToolchainPath R (dst.slice ())
+
+        if p/isWindows ().
+            /fs/mkdir R (dst.slice ())
+            lf = local p/join2 R (dst.slice ()) ".tessup-link"
+            defer lf.deinit ()
+            /fs/writeBytes R (lf.slice ()) target_real
+        else
+            /fs/symlink target_real (dst.slice ())
+
+        installProxyBin R home
+        /io/stdout.writeAll "info: linked toolchain `"
+        /io/stdout.writeAll name
+        /io/stdout.writeAll "` -> "
+        /io/stdout.println target_real
+        I32 0
+
+private cmdUninstall = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        when argc < 2.
+            eprintln "usage: tessup uninstall <toolchain>"
+            return I32 2
+        name = p/normalizeToolchainName (/host/arg 1)
+        unless p/isValidToolchainName name.
+            eprintln "invalid toolchain name"
+            return I32 2
+
+        dst = local p/join3 R home "toolchains" name
+        defer dst.deinit ()
+        ;; Use lstat so dangling linked toolchains can still be cleanly uninstalled
+        lst_opt : opt /fs/FileStat = (/fs/lstat R (dst.slice ())) catch null
+        when lst_opt == null.
+            /io/stderr.writeAll "error: toolchain `"
+            /io/stderr.writeAll name
+            /io/stderr.println "` is not installed"
+            return I32 1
+
+        unless removeToolchainPath R (dst.slice ()).
+            /ctrl/fail 'RemoveFailed "failed to remove toolchain directory"
+
+        when p/readDefaultToolchain R home is val d0.
+            d = local d0
+            when /str/eql (d.slice ()) name.
+                p/writeDefaultToolchain R home ""
+            d.deinit ()
+
+        /io/stdout.writeAll "info: uninstalled toolchain `"
+        /io/stdout.writeAll name
+        /io/stdout.println "`"
+        I32 0
+
+private cmdRun = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        when argc < 2.
+            eprintln "usage: tessup run <toolchain> [--] <args...>"
+            return I32 2
+        name = p/normalizeToolchainName (/host/arg 1)
+        unless p/isValidToolchainName name.
+            eprintln "invalid toolchain name"
+            return I32 2
+
+        tc_bin = local p/resolveToolchainTessBin R home name
+        defer tc_bin.deinit ()
+        unless /fs/exists R (tc_bin.slice ()).
+            /io/stderr.writeAll "error: toolchain `"
+            /io/stderr.writeAll name
+            /io/stderr.println "` is not installed"
+            return I32 1
+
+        cmd = local (/process/Command R).init (tc_bin.slice ())
+        defer cmd.deinit ()
+        i = local USize 2
+        when i < argc and /str/eql (/host/arg i) "--".
+            i <- i + 1
+        while i < argc.
+            cmd.arg (/host/arg i)
+            i <- i + 1
+        cmd.runExt ()
+
+private cmdSelfUpdate = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        p/ensureHomeDirs R home
+        /io/stdout.println "info: checking for latest tessup release"
+        rel = local dl/resolveTessupRelease R
+        defer rel.deinit ()
+
+        tmp_id = local (OwnedStr R).empty
+        defer tmp_id.deinit ()
+        tmp_id.appendSlice "self-update-"
+        ntmp = local [U8 0] ** 32
+        nsl = (/str/formatUInt ntmp[0 ..< 32] (/instr/castWrap U64 (/host/clockNow ()))) catch unreachable
+        tmp_id.appendSlice nsl
+        work_dir = local p/join3 R home "tmp" (tmp_id.slice ())
+        defer do
+            /fs/removeTree R (work_dir.slice ()) catch false
+            work_dir.deinit ()
+        /fs/mkdir R (work_dir.slice ())
+
+        bin_dl = local p/join2 R (work_dir.slice ()) (rel.asset_name.slice ())
+        defer bin_dl.deinit ()
+        sha_dl = local p/ownedFromSlice R (bin_dl.slice ())
+        defer sha_dl.deinit ()
+        sha_dl.appendSlice ".sha256"
+
+        /io/stdout.writeAll "info: downloading "
+        /io/stdout.println (rel.asset_url.slice ())
+        dl/downloadFile R (rel.asset_url.slice ()) (bin_dl.slice ())
+        dl/downloadFile R (rel.sha_url.slice ()) (sha_dl.slice ())
+        /io/stdout.println "info: verifying SHA-256 checksum"
+        dl/verifySha256 R (bin_dl.slice ()) (sha_dl.slice ())
+
+        tu_dst = local p/join3 R home "bin" (p/exeName "tessup")
+        defer tu_dst.deinit ()
+        tu_new = local p/ownedFromSlice R (tu_dst.slice ())
+        defer tu_new.deinit ()
+        tu_new.appendSlice ".new"
+        /fs/copyFile R (bin_dl.slice ()) (tu_new.slice ())
+        /fs/setExecutable (tu_new.slice ())
+        when p/isWindows ().
+            ;; Windows cannot overwrite a running executable directly; rename it aside first
+            tu_old = local p/ownedFromSlice R (tu_dst.slice ())
+            defer tu_old.deinit ()
+            tu_old.appendSlice ".old"
+            (/fs/remove R (tu_old.slice ())) catch ()
+            (/fs/rename R (tu_dst.slice ()) (tu_old.slice ())) catch ()
+        /fs/rename R (tu_new.slice ()) (tu_dst.slice ())
+
+        when p/isWindows ().
+            px_dst = local p/join3 R home "bin" "tess.exe"
+            defer px_dst.deinit ()
+            px_old = local p/ownedFromSlice R (px_dst.slice ())
+            defer px_old.deinit ()
+            px_old.appendSlice ".old"
+            (/fs/remove R (px_old.slice ())) catch ()
+            (/fs/rename R (px_dst.slice ()) (px_old.slice ())) catch ()
+            px_new = local p/ownedFromSlice R (px_dst.slice ())
+            defer px_new.deinit ()
+            px_new.appendSlice ".new"
+            /fs/copyFile R (tu_dst.slice ()) (px_new.slice ())
+            /fs/setExecutable (px_new.slice ())
+            /fs/rename R (px_new.slice ()) (px_dst.slice ())
+
+        /io/stdout.writeAll "info: updated tessup to "
+        /io/stdout.println (rel.version.slice ())
+        I32 0
+
+private cmdSelfUninstall = fun R: Region, home: ptr $Rh slice U8 -> I32
+    with [
+        /mem/Read Rh
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        confirmed = local false
+        i = local USize 1
+        while i < argc.
+            a = /host/arg i
+            when /str/eql a "--yes" or /str/eql a "-y". confirmed <- true
+            i <- i + 1
+        unless confirmed.
+            /io/stderr.writeAll "Refusing to delete "
+            /io/stderr.writeAll home
+            /io/stderr.println " without `--yes` / `-y`."
+            return I32 2
+        ;; Unlink `bin/tess` proxy and any linked toolchains safely without traversing symlink targets
+        proxy_p = local p/join3 R home "bin" (p/exeName "tess")
+        defer proxy_p.deinit ()
+        (/fs/remove R (proxy_p.slice ())) catch ()
+
+        installed = local (/mem/ArrayList R (OwnedStr R)).empty
+        defer freeOwnedList @installed
+        collectInstalledToolchains R home @installed
+        ti = local USize 0
+        while ti < installed.len ().
+            tc_p = local p/join3 R home "toolchains" (installed[ti].slice ())
+            defer tc_p.deinit ()
+            (/fs/remove R (tc_p.slice ())) catch do
+                _ = /fs/removeTree R (tc_p.slice ()) catch false
+            ti <- ti + 1
+
+        unless /fs/removeTree R home catch false.
+            /ctrl/fail 'RemoveFailed "failed to completely remove TESSUP_HOME directory"
+        /io/stdout.writeAll "info: removed "
+        /io/stdout.println home
+        I32 0
+
+private runTessupCli = fun R: Region -> I32
+    with [
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /fs/FsWrite R
+        /process/Process R
+        /host/Interop
+        /ctrl/Err
+    ].
+        argc = /host/argsCount ()
+        when argc == 0.
+            printUsage ()
+            return I32 0
+
+        cmd = /host/arg 0
+        when /str/eql cmd "help" or /str/eql cmd "--help" or /str/eql cmd "-h".
+            printUsage ()
+            return I32 0
+        when /str/eql cmd "version" or /str/eql cmd "--version" or /str/eql cmd "-V".
+            /io/stdout.writeAll "tessup "
+            /io/stdout.println tessup_version
+            return I32 0
+
+        home = local p/resolveHomeDir R
+        defer home.deinit ()
+
+        if /str/eql cmd "install". cmdInstall R (home.slice ()) 1 false
+        else if /str/eql cmd "update". cmdInstall R (home.slice ()) 1 true
+        else if /str/eql cmd "default". cmdDefault R (home.slice ())
+        else if /str/eql cmd "list" or /str/eql cmd "ls". cmdList R (home.slice ())
+        else if /str/eql cmd "show". cmdShow R (home.slice ())
+        else if /str/eql cmd "which". cmdWhich R (home.slice ())
+        else if /str/eql cmd "link". cmdLink R (home.slice ())
+        else if /str/eql cmd "uninstall" or /str/eql cmd "remove" or /str/eql cmd "rm". cmdUninstall R (home.slice ())
+        else if /str/eql cmd "run". cmdRun R (home.slice ())
+        else if /str/eql cmd "setup".
+            installProxyBin R (home.slice ())
+            /io/stdout.writeAll "info: initialized tessup home at "
+            /io/stdout.println (home.slice ())
+            I32 0
+        else if /str/eql cmd "self-update". cmdSelfUpdate R (home.slice ())
+        else if /str/eql cmd "self-uninstall". cmdSelfUninstall R (home.slice ())
+        else
+            /io/stderr.writeAll "error: unknown command `"
+            /io/stderr.writeAll cmd
+            /io/stderr.println "` (run `tessup help`)"
+            I32 2
+
+public main = fun () -> I32 with [/host/Interop].
+    :'App do
+        (/c/cAllocator 'App).run. fun ().
+            (/fs/hostFsRead 'App).run. fun ().
+                (/fs/hostFsWrite 'App).run. fun ().
+                    (/process/hostProcess 'App).run. fun ().
+                        argv0 = /host/argv0 ()
+                        base = /fs/pathBasename argv0
+                        is_proxy = if p/isWindows ().
+                            eqlAsciiCaseInsensitive base "tess" or eqlAsciiCaseInsensitive base "tess.exe"
+                        else
+                            /str/eql base "tess" or /str/eql base "tess.exe"
+                        do
+                            if is_proxy. runProxy 'App else runTessupCli 'App
+                        where
+                            /ctrl/Unwind err => do
+                                if err.msg.len > 0.
+                                    eprintln err.msg
+                                else
+                                    eprintln "tessup command failed"
+                                I32 1

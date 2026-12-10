@@ -1,0 +1,307 @@
+;;; Path resolution, toolchain discovery, and settings management for `tessup`
+
+public OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
+public tessup_version : ptr 'Constant slice U8 = "0.1.0"
+
+public isWindows = fun () -> Bool with [/host/Interop].
+    /host/os () == .windows
+
+public exeName = fun base: ptr 'Constant slice U8 -> ptr 'Constant slice U8 with [/host/Interop].
+    if isWindows ().
+        if /str/eql base "tess". "tess.exe"
+        else if /str/eql base "tessup". "tessup.exe"
+        else base
+    else base
+
+public platformTriple = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+    os = /host/os ()
+    arch = /host/arch ()
+    if os == .macos.
+        if arch == .aarch64. "macos-aarch64" else "macos-x86_64"
+    else if os == .windows.
+        "windows-x86_64"
+    else
+        if arch == .aarch64. "linux-aarch64"
+        else if arch == .riscv64. "linux-riscv64"
+        else "linux-x86_64"
+
+public archiveExt = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+    if isWindows (). ".zip" else ".tar.gz"
+
+;;; Validates that a toolchain name is a safe single path segment (no `/`, `\`, `..`, or whitespace).
+public isValidToolchainName = fun name: ptr $Rn slice U8 -> Bool with [/mem/Read Rn].
+    when name.len == 0 or name.len > 96. return false
+    when /str/eql name "." or /str/eql name "..". return false
+    i = local USize 0
+    while i < name.len.
+        ch = name[i]
+        when ch == U8 '/' or ch == U8 '\\' or ch <= U8 ' ' or ch == U8 127. return false
+        i <- i + 1
+    when /str/contains name "..". return false
+    true
+
+;;; Strips a leading `v` from semver-like tags (`v0.1.0` -> `0.1.0`) while keeping channel names (`nightly`, `dev`) intact.
+public normalizeToolchainName = fun name: ptr $Rn slice U8 -> ptr Rn slice U8 with [/mem/Read Rn].
+    when name.len >= 2 and name[0] == U8 'v' and name[1] >= U8 '0' and name[1] <= U8 '9'.
+        return name[1 ..< name.len]
+    name
+
+;;; Formats the GitHub release tag name for a toolchain (`0.1.0` -> `v0.1.0`, `nightly` -> `nightly`).
+public releaseTagFor = fun R: Region, name: ptr $Rn slice U8 -> OwnedStr R
+    with [/mem/Read Rn, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        out = local (OwnedStr R).empty
+        norm = normalizeToolchainName name
+        when norm.len >= 1 and norm[0] >= U8 '0' and norm[0] <= U8 '9'.
+            out.append (U8 'v')
+        out.appendSlice norm
+        out
+
+public ownedFromSlice = fun R: Region, s: ptr $Rs slice U8 -> OwnedStr R
+    with [/mem/Read Rs, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        out = local (OwnedStr R).empty
+        out.appendSlice s
+        out
+
+public join2 = fun R: Region, a: ptr $Ra slice U8, b: ptr $Rb slice U8 -> OwnedStr R
+    with [/mem/Read Ra, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        p = /fs/pathJoin R a b
+        defer when p.len > 0. /mem/free p
+        ownedFromSlice R p
+
+public join3 = fun R: Region, a: ptr $Ra slice U8, b: ptr $Rb slice U8, c: ptr $Rc slice U8 -> OwnedStr R
+    with [/mem/Read Ra, /mem/Read Rb, /mem/Read Rc, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        ab = local join2 R a b
+        defer ab.deinit ()
+        join2 R (ab.slice ()) c
+
+;;; Resolves `$TESSUP_HOME` (default `$HOME/.tess` on Unix, `%USERPROFILE%\.tess` on Windows).
+public resolveHomeDir = fun R: Region -> OwnedStr R
+    with [/mem/ReadWrite R, /mem/Alloc R, /host/Interop, /ctrl/Err].
+        env_home : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_HOME") catch null
+        when env_home is val eh, eh.len > 0.
+            return ownedFromSlice R eh
+        when isWindows ().
+            up : opt ptr 'Constant slice U8 = (/host/envGet "USERPROFILE") catch null
+            when up is val u, u.len > 0.
+                return join2 R u ".tess"
+        home_opt : opt ptr 'Constant slice U8 = (/host/envGet "HOME") catch null
+        when home_opt is val h, h.len > 0.
+            return join2 R h ".tess"
+        /ctrl/fail 'NoHomeDir "could not determine home directory (set $TESSUP_HOME or $HOME)"
+
+public ensureHomeDirs = fun R: Region, home: ptr $Rh slice U8 -> ()
+    with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /fs/FsWrite R, /ctrl/Err].
+        /fs/mkdir R home
+        bdir = local join2 R home "bin"
+        defer bdir.deinit ()
+        /fs/mkdir R (bdir.slice ())
+        tdir = local join2 R home "toolchains"
+        defer tdir.deinit ()
+        /fs/mkdir R (tdir.slice ())
+        tmpd = local join2 R home "tmp"
+        defer tmpd.deinit ()
+        /fs/mkdir R (tmpd.slice ())
+
+public settingsPath = fun R: Region, home: ptr $Rh slice U8 -> OwnedStr R
+    with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        join2 R home "settings.json"
+
+;;; Reads `"default"` from `$TESSUP_HOME/settings.json` (returns `null` if absent or unset).
+public readDefaultToolchain = fun R: Region, home: ptr $Rh slice U8 -> opt (OwnedStr R)
+    with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
+        sp = local settingsPath R home
+        defer sp.deinit ()
+        unless /fs/exists R (sp.slice ()). return null
+        bytes_opt : opt ptr R slice U8 = (/fs/readFile R (sp.slice ())) catch null
+        bytes = bytes_opt orelse return null
+        defer when bytes.len > 0. /mem/free bytes
+        doc_opt : opt (/json/Document R) = (/json/parse R bytes) catch null
+        doc0 = doc_opt orelse return null
+        doc = local doc0
+        defer doc.deinit ()
+        root = doc.root ()
+        when (doc.kind root catch .null) != .object. return null
+        def_id = (doc.getField root "default" catch null) orelse return null
+        when (doc.kind def_id catch .null) != .string. return null
+        val_sl = (doc.asStr def_id) catch return null
+        when val_sl.len == 0. return null
+        ownedFromSlice R val_sl
+
+;;; Writes `{ "default": "<name>" }` atomically to `$TESSUP_HOME/settings.json`.
+public writeDefaultToolchain = fun R: Region, home: ptr $Rh slice U8, name: ptr $Rn slice U8 -> ()
+    with [/mem/Read Rh, /mem/Read Rn, /mem/ReadWrite R, /mem/Alloc R, /fs/FsWrite R, /ctrl/Err].
+        ensureHomeDirs R home
+        sp = local settingsPath R home
+        defer sp.deinit ()
+        tmp = local ownedFromSlice R (sp.slice ())
+        defer tmp.deinit ()
+        tmp.appendSlice ".tmp"
+
+        buf = local (OwnedStr R).empty
+        defer buf.deinit ()
+        buf.appendSlice "{\n  \"default\": \""
+        i = local USize 0
+        while i < name.len.
+            ch = name[i]
+            when ch == U8 '"' or ch == U8 '\\'. buf.append (U8 '\\')
+            buf.append ch
+            i <- i + 1
+        buf.appendSlice "\"\n}\n"
+
+        /fs/writeBytes R (tmp.slice ()) (buf.slice ())
+        /fs/rename R (tmp.slice ()) (sp.slice ())
+
+;;; Parses the first non-empty, non-`#` comment line from a `.tess-version` file.
+public parseVersionFileContent = fun R: Region, bytes: ptr $Rb slice U8 -> opt (OwnedStr R)
+    with [/mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        pos = local USize 0
+        while pos < bytes.len.
+            line_start : USize = pos
+            while pos < bytes.len and bytes[pos] != U8 '\n'.
+                pos <- pos + 1
+            line = /str/trim bytes[line_start ..< pos]
+            when pos < bytes.len. pos <- pos + 1
+            when line.len > 0 and line[0] != U8 '#'.
+                norm = normalizeToolchainName line
+                when isValidToolchainName norm.
+                    return ownedFromSlice R norm
+                return null
+        null
+
+public DirOverride = fun R: Region -> Type.
+    newtype struct {
+        .toolchain: OwnedStr R = (OwnedStr R).empty
+        .file_path: OwnedStr R = (OwnedStr R).empty
+    } with
+        deinit = fun self: ptr $R2 Self -> () with [/mem/ReadWrite R2, /mem/Alloc R].
+            self.toolchain.deinit ()
+            self.file_path.deinit ()
+
+;;; Walks upward from `start_dir` looking for `.tess-version`.
+public findDirOverride = fun R: Region, start_dir: ptr $Rs slice U8 -> opt (DirOverride R)
+    with [/mem/Read Rs, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
+        cur = local ownedFromSlice R start_dir
+        defer cur.deinit ()
+        depth = local USize 0
+        while depth < 64.
+            cand = local join2 R (cur.slice ()) ".tess-version"
+            if /fs/exists R (cand.slice ()).
+                bytes_opt : opt ptr R slice U8 = (/fs/readFile R (cand.slice ())) catch null
+                when bytes_opt is val bs.
+                    defer when bs.len > 0. /mem/free bs
+                    when parseVersionFileContent R bs is val tc.
+                        return (DirOverride R){ .toolchain = tc, .file_path = cand }
+                cand.deinit ()
+            else
+                cand.deinit ()
+            parent = /fs/pathDirname (cur.slice ())
+            when parent.len == 0 or /str/eql parent (cur.slice ()). break
+            next = local ownedFromSlice R parent
+            cur.deinit ()
+            cur <- next
+            depth <- depth + 1
+        null
+
+public ActiveReason = enum {
+    .cli_override
+    .env_var
+    .version_file
+    .default_setting
+    .none
+}
+
+public ActiveToolchain = fun R: Region -> Type.
+    newtype struct {
+        .name: OwnedStr R = (OwnedStr R).empty
+        .reason: ActiveReason = .none
+        .source_detail: OwnedStr R = (OwnedStr R).empty
+    } with
+        deinit = fun self: ptr $R2 Self -> () with [/mem/ReadWrite R2, /mem/Alloc R].
+            self.name.deinit ()
+            self.source_detail.deinit ()
+
+;;; Resolves active toolchain: `+override` -> `$TESSUP_TOOLCHAIN` -> `.tess-version` -> `settings.json`.
+public resolveActiveToolchain = fun
+    R: Region
+    home: ptr $Rh slice U8
+    cli_override: opt ptr $Rc slice U8
+-> ActiveToolchain R with [
+    /mem/Read Rh
+    /mem/Read Rc
+    /mem/ReadWrite R
+    /mem/Alloc R
+    /fs/FsRead R
+    /host/Interop
+    /ctrl/Err
+].
+    when cli_override is val ov, ov.len > 0.
+        norm = normalizeToolchainName ov
+        unless isValidToolchainName norm.
+            /ctrl/fail 'InvalidToolchainName "invalid toolchain override name"
+        return (ActiveToolchain R){
+            .name = ownedFromSlice R norm
+            .reason = .cli_override
+            .source_detail = ownedFromSlice R "+override"
+        }
+
+    env_tc : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_TOOLCHAIN") catch null
+    when env_tc is val ev, ev.len > 0.
+        norm = normalizeToolchainName ev
+        unless isValidToolchainName norm.
+            /ctrl/fail 'InvalidToolchainName "invalid TESSUP_TOOLCHAIN name"
+        return (ActiveToolchain R){
+            .name = ownedFromSlice R norm
+            .reason = .env_var
+            .source_detail = ownedFromSlice R "TESSUP_TOOLCHAIN"
+        }
+
+    cwd_opt : opt ptr R slice U8 = (/fs/cwd R) catch null
+    when cwd_opt is val cwd_p.
+        defer when cwd_p.len > 0. /mem/free cwd_p
+        when findDirOverride R cwd_p is val dov0.
+            dov = local dov0
+            return (ActiveToolchain R){
+                .name = dov.toolchain
+                .reason = .version_file
+                .source_detail = dov.file_path
+            }
+
+    when readDefaultToolchain R home is val def_name.
+        return (ActiveToolchain R){
+            .name = def_name
+            .reason = .default_setting
+            .source_detail = ownedFromSlice R "default"
+        }
+
+    (ActiveToolchain R){}
+
+;;; Resolves the root directory of an installed or linked toolchain (supports `.tessup-link` files on Windows).
+public resolveToolchainRoot = fun R: Region, home: ptr $Rh slice U8, name: ptr $Rn slice U8 -> OwnedStr R
+    with [/mem/Read Rh, /mem/Read Rn, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
+        tc_dir = local join3 R home "toolchains" name
+        link_file = local join2 R (tc_dir.slice ()) ".tessup-link"
+        defer link_file.deinit ()
+        when /fs/exists R (link_file.slice ()).
+            bytes_opt : opt ptr R slice U8 = (/fs/readFile R (link_file.slice ())) catch null
+            when bytes_opt is val bs.
+                defer when bs.len > 0. /mem/free bs
+                trimmed = /str/trim bs
+                when trimmed.len > 0.
+                    tc_dir.deinit ()
+                    return ownedFromSlice R trimmed
+        tc_dir
+
+;;; Resolves `$TESSUP_HOME/toolchains/<name>/bin/tess[.exe]` (honoring linked toolchains).
+public resolveToolchainTessBin = fun R: Region, home: ptr $Rh slice U8, name: ptr $Rn slice U8 -> OwnedStr R
+    with [
+        /mem/Read Rh
+        /mem/Read Rn
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /host/Interop
+        /ctrl/Err
+    ].
+        root = local resolveToolchainRoot R home name
+        defer root.deinit ()
+        join3 R (root.slice ()) "bin" (exeName "tess")
