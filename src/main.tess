@@ -46,7 +46,7 @@ private printUsage = fun () -> () with [/host/Interop].
     /io/stdout.writeAll "  list [--remote]           List installed toolchains (or available releases)\n"
     /io/stdout.writeAll "  show                      Show active toolchain, home dir, and installed toolchains\n"
     /io/stdout.writeAll "  which                     Print the resolved path to the active `tess` binary\n"
-    /io/stdout.writeAll "  link <name> <path>        Link a local Tess dist directory as a named toolchain\n"
+    /io/stdout.writeAll "  link <name> <path>        Link a local Tess dist or checkout as a named toolchain\n"
     /io/stdout.writeAll "  run <toolchain> <args..>  Run `tess` using a specific installed toolchain\n"
     /io/stdout.writeAll "  uninstall <toolchain>     Remove an installed or linked toolchain\n"
     /io/stdout.writeAll "  setup                     Initialize `$TESSUP_HOME` and install the `tess` proxy\n"
@@ -112,12 +112,18 @@ private installProxyBin = fun R: Region, home: ptr $Rh slice U8 -> ()
             (/fs/remove R (proxy_path.slice ())) catch ()
             /fs/symlink "tessup" (proxy_path.slice ())
 
-private validateToolchainDir = fun R: Region, dir: ptr $Rd slice U8 -> ()
+private validateToolchainDir = fun R: Region, dir: ptr $Rd slice U8, allow_checkout: Bool -> ()
     with [/mem/Read Rd, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
-        bin_p = local p/join3 R dir "bin" (p/exeName "tess")
+        bin_p = local if allow_checkout.
+            p/resolveTessBinInRoot R dir
+        else
+            p/join3 R dir "bin" (p/exeName "tess")
         defer bin_p.deinit ()
         unless /fs/exists R (bin_p.slice ()).
-            /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing bin/tess"
+            if allow_checkout.
+                /ctrl/fail 'InvalidToolchain "toolchain directory is missing bin/tess or tess-out/bin/tess"
+            else
+                /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing bin/tess"
         std_p = local p/join3 R dir "std" "io.tess"
         defer std_p.deinit ()
         unless /fs/exists R (std_p.slice ()).
@@ -254,7 +260,7 @@ private installFromLocalPath = fun
         /io/stdout.println src_path
         /fs/copyDirRecursive R src_path (stage_dir.slice ())
 
-    validateToolchainDir R (stage_dir.slice ())
+    validateToolchainDir R (stage_dir.slice ()) false
 
     ;; Ensure bin/tess is executable
     staged_bin = local p/join3 R (stage_dir.slice ()) "bin" (p/exeName "tess")
@@ -396,7 +402,7 @@ private cmdInstall = fun R: Region, home: ptr $Rh slice U8, start_idx: USize, fo
         /io/stdout.writeAll "info: installing Tess "
         /io/stdout.println tc_name
         dl/extractArchive R (arc_path.slice ()) (extract_dir.slice ())
-        validateToolchainDir R (extract_dir.slice ())
+        validateToolchainDir R (extract_dir.slice ()) false
 
         staged_bin = local p/join3 R (extract_dir.slice ()) "bin" (p/exeName "tess")
         defer staged_bin.deinit ()
@@ -613,7 +619,7 @@ private cmdLink = fun R: Region, home: ptr $Rh slice U8 -> I32
     ].
         argc = /host/argsCount ()
         when argc < 3.
-            eprintln "usage: tessup link <name> <path-to-dist-dir>"
+            eprintln "usage: tessup link <name> <path-to-dist-or-checkout>"
             return I32 2
         name = p/normalizeToolchainName (/host/arg 1)
         target_raw = /host/arg 2
@@ -623,7 +629,7 @@ private cmdLink = fun R: Region, home: ptr $Rh slice U8 -> I32
 
         target_real = /fs/realpath R target_raw
         defer when target_real.len > 0. /mem/free target_real
-        validateToolchainDir R target_real
+        validateToolchainDir R target_real true
 
         p/ensureHomeDirs R home
         dst = local p/join3 R home "toolchains" name

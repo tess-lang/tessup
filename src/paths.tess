@@ -9,6 +9,7 @@ public isWindows = fun () -> Bool with [/host/Interop].
 public exeName = fun base: ptr 'Constant slice U8 -> ptr 'Constant slice U8 with [/host/Interop].
     if isWindows ().
         if /str/eql base "tess". "tess.exe"
+        else if /str/eql base "tess-min". "tess-min.exe"
         else if /str/eql base "tessup". "tessup.exe"
         else base
     else base
@@ -291,7 +292,37 @@ public resolveToolchainRoot = fun R: Region, home: ptr $Rh slice U8, name: ptr $
                     return ownedFromSlice R trimmed
         tc_dir
 
-;;; Resolves `$TESSUP_HOME/toolchains/<name>/bin/tess[.exe]` (honoring linked toolchains).
+;;; Resolves the `tess` executable inside a toolchain root, supporting both dist (`bin/tess`)
+;;; and live source checkout (`tess-out/bin/tess`, with `tess-out/bin/tess-min` fallback) layouts.
+public resolveTessBinInRoot = fun R: Region, root: ptr $Rr slice U8 -> OwnedStr R
+    with [
+        /mem/Read Rr
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /host/Interop
+        /ctrl/Err
+    ].
+        dist_bin = local join3 R root "bin" (exeName "tess")
+        when /fs/exists R (dist_bin.slice ()). return dist_bin
+
+        checkout_out = local join2 R root "tess-out"
+        defer checkout_out.deinit ()
+        dev_bin = local join3 R (checkout_out.slice ()) "bin" (exeName "tess")
+        when /fs/exists R (dev_bin.slice ()).
+            dist_bin.deinit ()
+            return dev_bin
+        dev_bin.deinit ()
+
+        min_bin = local join3 R (checkout_out.slice ()) "bin" (exeName "tess-min")
+        when /fs/exists R (min_bin.slice ()).
+            dist_bin.deinit ()
+            return min_bin
+        min_bin.deinit ()
+
+        dist_bin
+
+;;; Resolves the active `tess` binary for an installed or linked toolchain.
 public resolveToolchainTessBin = fun R: Region, home: ptr $Rh slice U8, name: ptr $Rn slice U8 -> OwnedStr R
     with [
         /mem/Read Rh
@@ -304,4 +335,4 @@ public resolveToolchainTessBin = fun R: Region, home: ptr $Rh slice U8, name: pt
     ].
         root = local resolveToolchainRoot R home name
         defer root.deinit ()
-        join3 R (root.slice ()) "bin" (exeName "tess")
+        resolveTessBinInRoot R (root.slice ())

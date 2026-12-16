@@ -135,6 +135,30 @@ if [ ! -f "$DEV_DIR/std/keep.txt" ]; then
     exit 1
 fi
 
+# 5b. Linking a live Tess source checkout (`tess-out/bin/tess` + `std/`, with `tess-min` fallback)
+echo "[e2e] tessup link source checkout layout"
+CHECKOUT_DIR="$TMP/local_checkout"
+mkdir -p "$CHECKOUT_DIR/tess-out/bin" "$CHECKOUT_DIR/std"
+printf ';; fake stdlib\n' > "$CHECKOUT_DIR/std/io.tess"
+printf '#!/bin/sh\necho "tess checkout-min"\n' > "$CHECKOUT_DIR/tess-out/bin/tess-min"
+chmod +x "$CHECKOUT_DIR/tess-out/bin/tess-min"
+
+TESSUP_HOME="$HOME_DIR" "$HOME_DIR/bin/tessup" link dev "$CHECKOUT_DIR"
+min_out="$(TESSUP_HOME="$HOME_DIR" "$HOME_DIR/bin/tess" +dev version)"
+case "$min_out" in
+    *"tess checkout-min"*) ;;
+    *) echo "FAIL: expected checkout-min fallback output, got: $min_out" >&2; exit 1 ;;
+esac
+
+printf '#!/bin/sh\necho "tess checkout-full"\n' > "$CHECKOUT_DIR/tess-out/bin/tess"
+chmod +x "$CHECKOUT_DIR/tess-out/bin/tess"
+full_out="$(TESSUP_HOME="$HOME_DIR" "$HOME_DIR/bin/tess" +dev version)"
+case "$full_out" in
+    *"tess checkout-full"*) ;;
+    *) echo "FAIL: expected checkout-full output, got: $full_out" >&2; exit 1 ;;
+esac
+TESSUP_HOME="$HOME_DIR" "$HOME_DIR/bin/tessup" uninstall dev
+
 # 6. SHA-256 mismatch rejection
 echo "[e2e] SHA-256 mismatch rejection"
 mkdir -p "$DIST/v0.9.9"

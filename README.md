@@ -20,7 +20,7 @@ tessup install 0.1.0         # Install a specific release version
 tessup default 0.1.0         # Switch default active toolchain
 tessup list --remote         # List available releases
 tessup show                  # Show active toolchain and home directory
-tessup link dev ./dist       # Link a local Tess dist directory
+tessup link dev ./dist       # Link a local Tess dist directory or source checkout
 tess +dev version            # Run a one-off command with a specific toolchain
 tessup self-update           # Update tessup itself
 ```
