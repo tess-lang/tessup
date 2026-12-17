@@ -39,6 +39,18 @@ jobs:
           repository: tess-lang/tess
           path: tess
 
+      - name: Checkout isa
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/isa
+          path: isa
+
+      - name: Checkout ssa
+        uses: actions/checkout@v4
+        with:
+          repository: tess-lang/ssa
+          path: ssa
+
       - name: Checkout stage0 seed
         uses: actions/checkout@v4
         with:
