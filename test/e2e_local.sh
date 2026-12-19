@@ -44,7 +44,7 @@ mkdir -p "$DIST/v0.1.0" "$DIST/v0.2.0"
 make_fake_release() {
     ver="$1"
     stage="$TMP/stage_${ver}"
-    mkdir -p "$stage/bin" "$stage/std"
+    mkdir -p "$stage/bin" "$stage/base"
     cat > "$stage/bin/tess" <<EOF
 #!/bin/sh
 if [ "\${1:-}" = "version" ]; then
@@ -54,9 +54,9 @@ fi
 echo "fake-tess-${ver}: \$*"
 EOF
     chmod +x "$stage/bin/tess"
-    printf ';; fake stdlib\n' > "$stage/std/io.tess"
+    printf ';; fake base library\n' > "$stage/base/io.tess"
     archive="$DIST/${ver}/tess-${ver}-${TRIPLE}.tar.gz"
-    tar -C "$stage" -czf "$archive" bin std
+    tar -C "$stage" -czf "$archive" bin base
     printf '%s  tess-%s-%s.tar.gz\n' "$(sha256_file "$archive")" "$ver" "$TRIPLE" > "${archive}.sha256"
 
     cp "$TESSUP_BIN" "$DIST/${ver}/tessup-${TRIPLE}"
@@ -135,11 +135,12 @@ if [ ! -f "$DEV_DIR/std/keep.txt" ]; then
     exit 1
 fi
 
-# 5b. Linking a live Tess source checkout (`tess-out/bin/tess` + `std/`, with `tess-min` fallback)
+# 5b. Linking a live Tess source checkout (`tess-out/bin/tess` + sibling `../base/`, with `tess-min` fallback)
 echo "[e2e] tessup link source checkout layout"
-CHECKOUT_DIR="$TMP/local_checkout"
-mkdir -p "$CHECKOUT_DIR/tess-out/bin" "$CHECKOUT_DIR/std"
-printf ';; fake stdlib\n' > "$CHECKOUT_DIR/std/io.tess"
+CHECKOUT_ROOT="$TMP/workspace_checkout"
+CHECKOUT_DIR="$CHECKOUT_ROOT/tess"
+mkdir -p "$CHECKOUT_DIR/tess-out/bin" "$CHECKOUT_ROOT/base"
+printf ';; fake base library\n' > "$CHECKOUT_ROOT/base/io.tess"
 printf '#!/bin/sh\necho "tess checkout-min"\n' > "$CHECKOUT_DIR/tess-out/bin/tess-min"
 chmod +x "$CHECKOUT_DIR/tess-out/bin/tess-min"
 

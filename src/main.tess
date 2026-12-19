@@ -124,10 +124,15 @@ private validateToolchainDir = fun R: Region, dir: ptr $Rd slice U8, allow_check
                 /ctrl/fail 'InvalidToolchain "toolchain directory is missing bin/tess or tess-out/bin/tess"
             else
                 /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing bin/tess"
+        base_p = local p/join3 R dir "base" "io.tess"
+        defer base_p.deinit ()
         std_p = local p/join3 R dir "std" "io.tess"
         defer std_p.deinit ()
-        unless /fs/exists R (std_p.slice ()).
-            /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing std/"
+        sib_base_p = local p/join3 R dir "../base" "io.tess"
+        defer sib_base_p.deinit ()
+        has_base = /fs/exists R (base_p.slice ()) or /fs/exists R (std_p.slice ()) or (allow_checkout and /fs/exists R (sib_base_p.slice ()))
+        unless has_base.
+            /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing base/ (or legacy std/)"
 
 private collectInstalledToolchains = fun R: Region, home: ptr $Rh slice U8, out: ptr $Ro (/mem/ArrayList R (OwnedStr R)) -> ()
     with [/mem/Read Rh, /mem/ReadWrite Ro, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
