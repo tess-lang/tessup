@@ -15,9 +15,9 @@ irm https://tess-lang.dev/install.ps1 | iex
 ## Usage
 
 ```bash
-tessup install latest        # Install latest Tess release (bin/tess + std/)
-tessup install 0.1.0         # Install a specific release version
-tessup default 0.1.0         # Switch default active toolchain
+tessup install latest        # Install latest Tess release (bin/tess + base/)
+tessup install 0.3.0         # Install a specific release version
+tessup default 0.3.0         # Switch default active toolchain
 tessup list --remote         # List available releases
 tessup show                  # Show active toolchain and home directory
 tessup link dev ./dist       # Link a local Tess dist directory or source checkout
