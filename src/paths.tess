@@ -1,7 +1,7 @@
 ;;; Path resolution, toolchain discovery, and settings management for `tessup`
 
 public OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
-public tessup_version : ptr 'Constant slice U8 = "0.3.0"
+public tessup_version : ptr 'Constant slice U8 = "0.4.0"
 
 public isWindows = fun () -> Bool with [/host/Interop].
     /host/os () == .windows
