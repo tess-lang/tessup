@@ -24,6 +24,9 @@ if ($Arch -ne [System.Runtime.InteropServices.Architecture]::X64) {
 $Triple = "windows-x86_64"
 $Asset = "tessup-$Triple.exe"
 $ApiHeaders = @{ "User-Agent" = "tessup-installer"; "Accept" = "application/vnd.github+json" }
+if (-not $DistServer -and $env:GITHUB_TOKEN) {
+    $ApiHeaders["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
+}
 $DownloadHeaders = @{ "User-Agent" = "tessup-installer" }
 
 $Tag = $env:TESSUP_VERSION

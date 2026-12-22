@@ -10,6 +10,7 @@ if [ ! -x "$TESSUP_BIN" ]; then
     echo "error: tessup binary not found or not executable at: $TESSUP_BIN" >&2
     exit 2
 fi
+TESSUP_BIN="$(cd "$(dirname "$TESSUP_BIN")" && pwd)/$(basename "$TESSUP_BIN")"
 
 os_raw="$(uname -s)"
 arch_raw="$(uname -m)"
@@ -35,6 +36,7 @@ sha256_file() {
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
+cd "$TMP"
 
 DIST="$TMP/dist"
 HOME_DIR="$TMP/tess_home"

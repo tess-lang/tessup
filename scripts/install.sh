@@ -140,10 +140,15 @@ verify_sha256() {
 resolve_latest_tag() {
     if [ -n "$DIST_SERVER" ]; then
         meta_url="${DIST_SERVER%/}/latest.json"
+        body="$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" -H "User-Agent: tessup-installer" -- "$meta_url")"
     else
         meta_url="https://api.github.com/repos/${SELF_REPO}/releases/latest"
+        if [ -n "${GITHUB_TOKEN:-}" ]; then
+            body="$(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" | curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" -H "User-Agent: tessup-installer" -K - -- "$meta_url")"
+        else
+            body="$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" -H "User-Agent: tessup-installer" -- "$meta_url")"
+        fi
     fi
-    body="$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" -H "User-Agent: tessup-installer" -- "$meta_url")"
     tag="$(printf '%s' "$body" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
     if [ -z "$tag" ]; then
         echo "error: failed to determine latest release tag from $meta_url" >&2
