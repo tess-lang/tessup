@@ -4,12 +4,12 @@ p = ~/paths
 
 private OwnedStr = p/OwnedStr
 
-public distRepo = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+public distRepo = fun -> ptr 'Constant slice U8 with [/host/Interop].
     env_r : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_REPO") catch null
     when env_r is val r, r.len > 0. return r
     "tess-lang/tess"
 
-public selfRepo = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+public selfRepo = fun -> ptr 'Constant slice U8 with [/host/Interop].
     env_r : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_SELF_REPO") catch null
     when env_r is val r, r.len > 0. return r
     "tess-lang/tessup"
@@ -44,7 +44,7 @@ private configureCurlAuth = fun R: Region, cmd: ptr $Rc (/process/Command R), ur
             cmd.arg "-"
             cmd.setStdin (cfg.slice ())
 
-public distServerOpt = fun () -> opt ptr 'Constant slice U8 with [/host/Interop].
+public distServerOpt = fun -> opt ptr 'Constant slice U8 with [/host/Interop].
     env_s : opt ptr 'Constant slice U8 = (/host/envGet "TESSUP_DIST_SERVER") catch null
     when env_s is val s, s.len > 0. return s
     null

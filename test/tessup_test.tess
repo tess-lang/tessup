@@ -2,7 +2,7 @@
 
 p = ~/paths
 
-test toolchain_name_validation_and_normalization = fun () -> () with [/ctrl/Err].
+test toolchain_name_validation_and_normalization = fun -> () with [/ctrl/Err].
     /testing/expect. p/isValidToolchainName "0.1.0"
     /testing/expect. p/isValidToolchainName "nightly"
     /testing/expect. p/isValidToolchainName "dev-local"
@@ -19,8 +19,8 @@ test toolchain_name_validation_and_normalization = fun () -> () with [/ctrl/Err]
     /testing/expectEqualStrings "nightly" (p/normalizeToolchainName "nightly")
     /testing/expectEqualStrings "vdev" (p/normalizeToolchainName "vdev")
 
-test release_tag_formatting = fun () -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
-    /c/c_allocator.run. fun ().
+test release_tag_formatting = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
+    /c/c_allocator.run fun.
         t1 = local p/releaseTagFor 'C "0.1.0"
         defer t1.deinit ()
         /testing/expectEqualStrings "v0.1.0" (t1.slice ())
@@ -33,8 +33,8 @@ test release_tag_formatting = fun () -> () with [/mem/ReadWrite 'C, /ctrl/Err, /
         defer t3.deinit ()
         /testing/expectEqualStrings "nightly" (t3.slice ())
 
-test parse_version_file_content = fun () -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
-    /c/c_allocator.run. fun ().
+test parse_version_file_content = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
+    /c/c_allocator.run fun.
         v1 = p/parseVersionFileContent 'C "# pin compiler version\n\n  v0.1.0  \n"
         match v1.
             val s0 => do

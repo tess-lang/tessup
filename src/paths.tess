@@ -3,7 +3,7 @@
 public OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
 public tessup_version : ptr 'Constant slice U8 = "0.6.0"
 
-public isWindows = fun () -> Bool with [/host/Interop].
+public isWindows = fun -> Bool with [/host/Interop].
     /host/os () == .windows
 
 public exeName = fun base: ptr 'Constant slice U8 -> ptr 'Constant slice U8 with [/host/Interop].
@@ -14,7 +14,7 @@ public exeName = fun base: ptr 'Constant slice U8 -> ptr 'Constant slice U8 with
         else base
     else base
 
-public platformTriple = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+public platformTriple = fun -> ptr 'Constant slice U8 with [/host/Interop].
     os = /host/os ()
     arch = /host/arch ()
     if os == .macos.
@@ -26,7 +26,7 @@ public platformTriple = fun () -> ptr 'Constant slice U8 with [/host/Interop].
         else if arch == .riscv64. "linux-riscv64"
         else "linux-x86_64"
 
-public archiveExt = fun () -> ptr 'Constant slice U8 with [/host/Interop].
+public archiveExt = fun -> ptr 'Constant slice U8 with [/host/Interop].
     if isWindows (). ".zip" else ".tar.gz"
 
 ;;; Validates that a toolchain name is a safe single path segment (no `/`, `\`, `..`, or whitespace).

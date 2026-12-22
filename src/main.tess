@@ -31,7 +31,7 @@ private eqlAsciiCaseInsensitive = fun a: ptr $Ra slice U8, b: ptr $Rb slice U8 -
             i <- i + 1
         true
 
-private printUsage = fun () -> () with [/host/Interop].
+private printUsage = fun -> () with [/host/Interop].
     /io/stdout.writeAll "tessup "
     /io/stdout.println tessup_version
     /io/stdout.writeAll "Toolchain manager for the Tess programming language\n\n"
@@ -905,12 +905,12 @@ private runTessupCli = fun R: Region -> I32
             /io/stderr.println "` (run `tessup help`)"
             I32 2
 
-public main = fun () -> I32 with [/host/Interop].
+public main = fun -> I32 with [/host/Interop].
     :'App do
-        (/c/cAllocator 'App).run. fun ().
-            (/fs/hostFsRead 'App).run. fun ().
-                (/fs/hostFsWrite 'App).run. fun ().
-                    (/process/hostProcess 'App).run. fun ().
+        (/c/cAllocator 'App).run fun.
+            (/fs/hostFsRead 'App).run fun.
+                (/fs/hostFsWrite 'App).run fun.
+                    (/process/hostProcess 'App).run fun.
                         argv0 = /host/argv0 ()
                         base = /fs/pathBasename argv0
                         is_proxy = if p/isWindows ().
