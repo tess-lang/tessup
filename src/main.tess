@@ -8,9 +8,9 @@ p = ~/paths
 dl = ~/download
 
 private OwnedStr = p/OwnedStr
-private tessup_version : ptr 'Constant slice U8 = p/tessup_version
+private tessup_version : str 'Constant = p/tessup_version
 
-private removeToolchainPath = fun R: Region, path: ptr $Rp slice U8 -> Bool
+private removeToolchainPath = fun R: Region, path: str $Rp -> Bool
     with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /fs/FsWrite R, /ctrl/Err].
         lst_opt : opt /fs/FileStat = (/fs/lstat R path) catch null
         lst = lst_opt orelse return false
@@ -20,7 +20,7 @@ private removeToolchainPath = fun R: Region, path: ptr $Rp slice U8 -> Bool
         else
             /fs/removeTree R path catch false
 
-private eqlAsciiCaseInsensitive = fun a: ptr $Ra slice U8, b: ptr $Rb slice U8 -> Bool
+private eqlAsciiCaseInsensitive = fun a: str $Ra, b: str $Rb -> Bool
     with [/mem/Read Ra, /mem/Read Rb].
         when a.len != b.len. return false
         i = local USize 0
@@ -61,11 +61,11 @@ private printUsage = fun -> () with [/host/Interop].
     /io/stdout.writeAll "  TESSUP_SELF_REPO          Override tessup GitHub repo (default `tess-lang/tessup`)\n"
     /io/stdout.writeAll "  TESSUP_DIST_SERVER        Override release download base URL (supports `file://`)\n"
 
-private eprintln = fun msg: ptr $Rm slice U8 -> () with [/mem/Read Rm, /host/Interop].
+private eprintln = fun msg: str $Rm -> () with [/mem/Read Rm, /host/Interop].
     /io/stderr.writeAll "error: "
     /io/stderr.println msg
 
-private installProxyBin = fun R: Region, home: ptr $Rh slice U8 -> ()
+private installProxyBin = fun R: Region, home: str $Rh -> ()
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -84,10 +84,10 @@ private installProxyBin = fun R: Region, home: ptr $Rh slice U8 -> ()
         defer proxy_path.deinit ()
 
         ;; Ensure `tessup` binary itself is installed in `$TESSUP_HOME/bin/`
-        self_opt : opt ptr R slice U8 = (/fs/realpath R "/proc/self/exe") catch null
+        self_opt : opt str R = (/fs/realpath R "/proc/self/exe") catch null
         when self_opt is val self_p.
             defer when self_p.len > 0. /mem/free self_p
-            tu_real_opt : opt ptr R slice U8 = (/fs/realpath R (tu_path.slice ())) catch null
+            tu_real_opt : opt str R = (/fs/realpath R (tu_path.slice ())) catch null
             same = local false
             when tu_real_opt is val tr.
                 same <- /str/eql self_p tr
@@ -112,7 +112,7 @@ private installProxyBin = fun R: Region, home: ptr $Rh slice U8 -> ()
             (/fs/remove R (proxy_path.slice ())) catch ()
             /fs/symlink "tessup" (proxy_path.slice ())
 
-private validateToolchainDir = fun R: Region, dir: ptr $Rd slice U8, allow_checkout: Bool -> ()
+private validateToolchainDir = fun R: Region, dir: str $Rd, allow_checkout: Bool -> ()
     with [/mem/Read Rd, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
         bin_p = local if allow_checkout.
             p/resolveTessBinInRoot R dir
@@ -134,12 +134,12 @@ private validateToolchainDir = fun R: Region, dir: ptr $Rd slice U8, allow_check
         unless has_base.
             /ctrl/fail 'InvalidToolchain "toolchain archive/directory is missing base/ (or legacy std/)"
 
-private collectInstalledToolchains = fun R: Region, home: ptr $Rh slice U8, out: ptr $Ro (/mem/ArrayList R (OwnedStr R)) -> ()
+private collectInstalledToolchains = fun R: Region, home: str $Rh, out: ptr $Ro (/mem/ArrayList R (OwnedStr R)) -> ()
     with [/mem/Read Rh, /mem/ReadWrite Ro, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /ctrl/Err].
         tdir = local p/join2 R home "toolchains"
         defer tdir.deinit ()
         unless /fs/exists R (tdir.slice ()). return
-        packed_opt : opt ptr R slice U8 = (/fs/readDirPacked R (tdir.slice ())) catch null
+        packed_opt : opt str R = (/fs/readDirPacked R (tdir.slice ())) catch null
         packed = packed_opt orelse return
         defer when packed.len > 0. /mem/free packed
         it = local /fs/dirIter packed
@@ -170,7 +170,7 @@ private runProxy = fun R: Region -> I32
 
         argc = /host/argsCount ()
         arg_start = local USize 0
-        cli_ov = local (opt ptr 'Constant slice U8) null
+        cli_ov = local (opt str 'Constant) null
         when argc >= 1.
             a0 = /host/arg 0
             when a0.len >= 2 and a0[0] == U8 '+'.
@@ -206,9 +206,9 @@ private runProxy = fun R: Region -> I32
 
 private installFromLocalPath = fun
     R: Region
-    home: ptr $Rh slice U8
-    tc_name: ptr $Rn slice U8
-    src_path: ptr $Rs slice U8
+    home: str $Rh
+    tc_name: str $Rn
+    src_path: str $Rs
     force: Bool
     set_default: Bool
 -> I32 with [
@@ -295,7 +295,7 @@ private installFromLocalPath = fun
     /io/stdout.println "`"
     I32 0
 
-private cmdInstall = fun R: Region, home: ptr $Rh slice U8, start_idx: USize, force_default_reinstall: Bool -> I32
+private cmdInstall = fun R: Region, home: str $Rh, start_idx: USize, force_default_reinstall: Bool -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -435,7 +435,7 @@ private cmdInstall = fun R: Region, home: ptr $Rh slice U8, start_idx: USize, fo
         /io/stdout.println "`"
         I32 0
 
-private cmdDefault = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdDefault = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -475,7 +475,7 @@ private cmdDefault = fun R: Region, home: ptr $Rh slice U8 -> I32
         /io/stdout.println "`"
         I32 0
 
-private cmdList = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdList = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -522,7 +522,7 @@ private cmdList = fun R: Region, home: ptr $Rh slice U8 -> I32
             def_buf.appendSlice (d.slice ())
             d.deinit ()
 
-        no_ov : opt ptr 'Constant slice U8 = null
+        no_ov : opt str 'Constant = null
         active = local p/resolveActiveToolchain R home no_ov
         defer active.deinit ()
 
@@ -540,7 +540,7 @@ private cmdList = fun R: Region, home: ptr $Rh slice U8 -> I32
             j <- j + 1
         I32 0
 
-private cmdShow = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdShow = fun R: Region, home: str $Rh -> I32
     with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
         /io/stdout.writeAll "Default host: "
         /io/stdout.println (p/platformTriple ())
@@ -560,7 +560,7 @@ private cmdShow = fun R: Region, home: ptr $Rh slice U8 -> I32
             def_buf.appendSlice (d.slice ())
             d.deinit ()
 
-        no_ov : opt ptr 'Constant slice U8 = null
+        no_ov : opt str 'Constant = null
         active = local p/resolveActiveToolchain R home no_ov
         defer active.deinit ()
 
@@ -596,9 +596,9 @@ private cmdShow = fun R: Region, home: ptr $Rh slice U8 -> I32
             /io/stdout.println (bin_p.slice ())
         I32 0
 
-private cmdWhich = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdWhich = fun R: Region, home: str $Rh -> I32
     with [/mem/Read Rh, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /host/Interop, /ctrl/Err].
-        no_ov : opt ptr 'Constant slice U8 = null
+        no_ov : opt str 'Constant = null
         active = local p/resolveActiveToolchain R home no_ov
         defer active.deinit ()
         when active.reason == .none or active.name.len () == 0.
@@ -612,7 +612,7 @@ private cmdWhich = fun R: Region, home: ptr $Rh slice U8 -> I32
         /io/stdout.println (bin_p.slice ())
         I32 0
 
-private cmdLink = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdLink = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -656,7 +656,7 @@ private cmdLink = fun R: Region, home: ptr $Rh slice U8 -> I32
         /io/stdout.println target_real
         I32 0
 
-private cmdUninstall = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdUninstall = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -699,7 +699,7 @@ private cmdUninstall = fun R: Region, home: ptr $Rh slice U8 -> I32
         /io/stdout.println "`"
         I32 0
 
-private cmdRun = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdRun = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -736,7 +736,7 @@ private cmdRun = fun R: Region, home: ptr $Rh slice U8 -> I32
             i <- i + 1
         cmd.runExt ()
 
-private cmdSelfUpdate = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdSelfUpdate = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
@@ -812,7 +812,7 @@ private cmdSelfUpdate = fun R: Region, home: ptr $Rh slice U8 -> I32
         /io/stdout.println (rel.version.slice ())
         I32 0
 
-private cmdSelfUninstall = fun R: Region, home: ptr $Rh slice U8 -> I32
+private cmdSelfUninstall = fun R: Region, home: str $Rh -> I32
     with [
         /mem/Read Rh
         /mem/ReadWrite R
