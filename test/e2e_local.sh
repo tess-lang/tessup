@@ -173,7 +173,38 @@ if TESSUP_HOME="$HOME_DIR" TESSUP_DIST_SERVER="file://$DIST" "$HOME_DIR/bin/tess
     exit 1
 fi
 
-# 7. self-update from local dist server
+# 7. Rolling `edge` channel install + in-place update
+echo "[e2e] rolling edge install & update"
+mkdir -p "$DIST/edge"
+make_fake_release "edge"
+TESSUP_HOME="$HOME_DIR" TESSUP_DIST_SERVER="file://$DIST" "$HOME_DIR/bin/tessup" install edge
+edge_v1="$(TESSUP_HOME="$HOME_DIR" "$HOME_DIR/bin/tess" +edge version)"
+case "$edge_v1" in
+    *"tess edge"*) ;;
+    *) echo "FAIL: expected tess edge, got: $edge_v1" >&2; exit 1 ;;
+esac
+
+# Republish updated `edge` archive in place and verify `tessup update edge` replaces it
+stage_edge2="$TMP/stage_edge_v2"
+mkdir -p "$stage_edge2/bin" "$stage_edge2/base"
+cat > "$stage_edge2/bin/tess" <<'EOF'
+#!/bin/sh
+echo "tess edge-rev2"
+EOF
+chmod +x "$stage_edge2/bin/tess"
+printf ';; fake base library rev2\n' > "$stage_edge2/base/io.tess"
+edge_arc="$DIST/edge/tess-edge-${TRIPLE}.tar.gz"
+tar -C "$stage_edge2" -czf "$edge_arc" bin base
+printf '%s  tess-edge-%s.tar.gz\n' "$(sha256_file "$edge_arc")" "$TRIPLE" > "${edge_arc}.sha256"
+
+TESSUP_HOME="$HOME_DIR" TESSUP_DIST_SERVER="file://$DIST" "$HOME_DIR/bin/tessup" update edge
+edge_v2="$(TESSUP_HOME="$HOME_DIR" "$HOME_DIR/bin/tess" +edge version)"
+case "$edge_v2" in
+    *"tess edge-rev2"*) ;;
+    *) echo "FAIL: expected tess edge-rev2 after update, got: $edge_v2" >&2; exit 1 ;;
+esac
+
+# 8. self-update from local dist server
 echo "[e2e] self-update"
 printf '{"tag_name":"v0.2.0"}\n' > "$DIST/latest.json"
 TESSUP_HOME="$HOME_DIR" TESSUP_DIST_SERVER="file://$DIST" "$HOME_DIR/bin/tessup" self-update

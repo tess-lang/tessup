@@ -4,7 +4,7 @@ p = ~/paths
 
 test toolchain_name_validation_and_normalization = fun -> () with [/ctrl/Err].
     /testing/expect. p/isValidToolchainName "0.1.0"
-    /testing/expect. p/isValidToolchainName "nightly"
+    /testing/expect. p/isValidToolchainName "edge"
     /testing/expect. p/isValidToolchainName "dev-local"
     /testing/expect. not p/isValidToolchainName ""
     /testing/expect. not p/isValidToolchainName "."
@@ -16,7 +16,7 @@ test toolchain_name_validation_and_normalization = fun -> () with [/ctrl/Err].
 
     /testing/expectEqualStrings "0.1.0" (p/normalizeToolchainName "v0.1.0")
     /testing/expectEqualStrings "0.1.0" (p/normalizeToolchainName "0.1.0")
-    /testing/expectEqualStrings "nightly" (p/normalizeToolchainName "nightly")
+    /testing/expectEqualStrings "edge" (p/normalizeToolchainName "edge")
     /testing/expectEqualStrings "vdev" (p/normalizeToolchainName "vdev")
 
 test release_tag_formatting = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
@@ -29,9 +29,9 @@ test release_tag_formatting = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /hos
         defer t2.deinit ()
         /testing/expectEqualStrings "v0.2.3" (t2.slice ())
 
-        t3 = local p/releaseTagFor 'C "nightly"
+        t3 = local p/releaseTagFor 'C "edge"
         defer t3.deinit ()
-        /testing/expectEqualStrings "nightly" (t3.slice ())
+        /testing/expectEqualStrings "edge" (t3.slice ())
 
 test parse_version_file_content = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
     /c/c_allocator.run fun.

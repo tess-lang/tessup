@@ -41,13 +41,13 @@ public isValidToolchainName = fun name: str $Rn -> Bool with [/mem/Read Rn].
     when /str/contains name "..". return false
     true
 
-;;; Strips a leading `v` from semver-like tags (`v0.1.0` -> `0.1.0`) while keeping channel names (`nightly`, `dev`) intact.
+;;; Strips a leading `v` from semver-like tags (`v0.1.0` -> `0.1.0`) while keeping channel names (`edge`, `dev`) intact.
 public normalizeToolchainName = fun name: str $Rn -> str Rn with [/mem/Read Rn].
     when name.len >= 2 and name[0] == U8 'v' and name[1] >= U8 '0' and name[1] <= U8 '9'.
         return name[1 ..< name.len]
     name
 
-;;; Formats the GitHub release tag name for a toolchain (`0.1.0` -> `v0.1.0`, `nightly` -> `nightly`).
+;;; Formats the GitHub release tag name for a toolchain (`0.1.0` -> `v0.1.0`, `edge` -> `edge`).
 public releaseTagFor = fun R: Region, name: str $Rn -> OwnedStr R
     with [/mem/Read Rn, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         out = local (OwnedStr R).empty

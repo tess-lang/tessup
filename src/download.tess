@@ -295,7 +295,7 @@ private parseLatestTagFromJson = fun R: Region, json_bytes: str $Rj -> OwnedStr 
         when tag_sl.len == 0. /ctrl/fail 'ReleaseMetaInvalid "release JSON has empty tag_name"
         p/ownedFromSlice R tag_sl
 
-;;; Resolves download URLs for a toolchain release (`latest`, `nightly`, or `0.1.0`/`v0.1.0`).
+;;; Resolves download URLs for a toolchain release (`latest`, `edge`, or `0.1.0`/`v0.1.0`).
 public resolveToolchainRelease = fun R: Region, requested: str $Rq -> ReleaseInfo R
     with [
         /mem/Read Rq

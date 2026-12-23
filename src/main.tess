@@ -39,7 +39,7 @@ private printUsage = fun -> () with [/host/Interop].
     /io/stdout.writeAll "  tessup <command> [options]\n"
     /io/stdout.writeAll "  tess [+<toolchain>] <args...>\n\n"
     /io/stdout.writeAll "Commands:\n"
-    /io/stdout.writeAll "  install [version]         Install a toolchain (`latest`, `nightly`, or e.g. `0.1.0`)\n"
+    /io/stdout.writeAll "  install [version]         Install a toolchain (`latest`, `edge`, or e.g. `0.5.0`)\n"
     /io/stdout.writeAll "                            Supports `--from <archive|dir>`, `--default`, `--force`\n"
     /io/stdout.writeAll "  update [toolchain]        Update installed toolchain(s) (default: `latest`)\n"
     /io/stdout.writeAll "  default [toolchain]       Show or set the default toolchain\n"

@@ -16,6 +16,8 @@ irm https://tess-lang.dev/install.ps1 | iex
 
 ```bash
 tessup install latest        # Install latest Tess release (bin/tess + base/)
+tessup install edge          # Install rolling main-branch pre-release build
+tessup update edge           # Refresh the rolling edge build in place
 tessup install 0.5.0         # Install a specific release version
 tessup default 0.5.0         # Switch default active toolchain
 tessup list --remote         # List available releases
