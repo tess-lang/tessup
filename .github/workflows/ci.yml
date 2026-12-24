@@ -71,6 +71,7 @@ jobs:
         working-directory: tessup
         run: |
           tess fmt --check src/ test/
+          tess lint -Werror --stdlib-root ../base
           tess build --target=native --mode=release-safe --stdlib-root ../base
           tess test --target=native --stdlib-root ../base
           ./test/e2e_local.sh
@@ -83,6 +84,7 @@ jobs:
           CC: gcc
         run: |
           tess fmt --check src/ test/
+          tess lint -Werror --stdlib-root ../base
           tess build --target=native --mode=release-safe --stdlib-root ../base -o tess-out/tessup.exe
           tess test --target=native --stdlib-root ../base
           ./tess-out/tessup.exe --version

@@ -11,7 +11,7 @@ private OwnedStr = p/OwnedStr
 private tessup_version : str 'Constant = p/tessup_version
 
 private removeToolchainPath = fun R: Region, path: str $Rp -> Bool
-    with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /fs/FsWrite R, /ctrl/Err].
+    with [/mem/Read Rp, /mem/ReadWrite R, /mem/Alloc R, /fs/FsRead R, /fs/FsWrite R].
         lst_opt : opt /fs/FileStat = (/fs/lstat R path) catch null
         lst = lst_opt orelse return false
         if lst.kind == .symlink.
@@ -161,7 +161,6 @@ private runProxy = fun R: Region -> I32
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -219,7 +218,6 @@ private installFromLocalPath = fun
     /mem/Alloc R
     /fs/FsRead R
     /fs/FsWrite R
-    /process/Process R
     /host/Interop
     /ctrl/Err
 ].
@@ -302,7 +300,6 @@ private cmdInstall = fun R: Region, home: str $Rh, start_idx: USize, force_defau
         /mem/Alloc R
         /fs/FsRead R
         /fs/FsWrite R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -481,7 +478,6 @@ private cmdList = fun R: Region, home: str $Rh -> I32
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -534,8 +530,7 @@ private cmdList = fun R: Region, home: str $Rh -> I32
             is_act = active.name.len () > 0 and /str/eql nm (active.name.slice ())
             if is_def and is_act. /io/stdout.writeAll " (default, active)"
             else if is_def. /io/stdout.writeAll " (default)"
-            else if is_act. /io/stdout.writeAll " (active)"
-            else ()
+            else when is_act. /io/stdout.writeAll " (active)"
             /io/stdout.writeAll "\n"
             j <- j + 1
         I32 0
@@ -705,7 +700,6 @@ private cmdRun = fun R: Region, home: str $Rh -> I32
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -743,7 +737,6 @@ private cmdSelfUpdate = fun R: Region, home: str $Rh -> I32
         /mem/Alloc R
         /fs/FsRead R
         /fs/FsWrite R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -862,7 +855,6 @@ private runTessupCli = fun R: Region -> I32
         /mem/Alloc R
         /fs/FsRead R
         /fs/FsWrite R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].

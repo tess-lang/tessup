@@ -197,7 +197,7 @@ public findDirOverride = fun R: Region, start_dir: str $Rs -> opt (DirOverride R
                 cand.deinit ()
             parent = /fs/pathDirname (cur.slice ())
             when parent.len == 0 or /str/eql parent (cur.slice ()). break
-            next = local ownedFromSlice R parent
+            next = ownedFromSlice R parent
             cur.deinit ()
             cur <- next
             depth <- depth + 1
@@ -260,7 +260,7 @@ public resolveActiveToolchain = fun
     when cwd_opt is val cwd_p.
         defer when cwd_p.len > 0. /mem/free cwd_p
         when findDirOverride R cwd_p is val dov0.
-            dov = local dov0
+            dov = dov0
             return (ActiveToolchain R){
                 .name = dov.toolchain
                 .reason = .version_file

@@ -63,7 +63,6 @@ public downloadFile = fun R: Region, url: str $Ru, dst_path: str $Rd -> ()
         /mem/Alloc R
         /fs/FsRead R
         /fs/FsWrite R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -104,7 +103,6 @@ public fetchText = fun R: Region, url: str $Ru -> OwnedStr R
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -162,7 +160,7 @@ public verifySha256 = fun R: Region, file_path: str $Rf, sha_path: str $Rs -> ()
 
         file_bytes = /fs/readFile R file_path
         defer when file_bytes.len > 0. /mem/free file_bytes
-        actual_arr = local /hash/sha256Hex file_bytes
+        actual_arr = /hash/sha256Hex file_bytes
         i = local USize 0
         while i < 64.
             when toLowerHex expected[i] != toLowerHex actual_arr[i].
@@ -201,7 +199,6 @@ public extractArchive = fun R: Region, archive_path: str $Ra, dst_dir: str $Rd -
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsWrite R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -302,7 +299,6 @@ public resolveToolchainRelease = fun R: Region, requested: str $Rq -> ReleaseInf
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -312,7 +308,7 @@ public resolveToolchainRelease = fun R: Region, requested: str $Rq -> ReleaseInf
 
         tag = local (OwnedStr R).empty
         ok = local false
-        defer when not ok. tag.deinit ()
+        defer unless ok. tag.deinit ()
 
         if /str/eql requested "latest".
             meta_url = local (OwnedStr R).empty
@@ -375,7 +371,6 @@ public resolveTessupRelease = fun R: Region -> ReleaseInfo R
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
@@ -436,7 +431,6 @@ public fetchRemoteReleaseTags = fun R: Region, out: ptr $Ro (/mem/ArrayList R (O
         /mem/ReadWrite R
         /mem/Alloc R
         /fs/FsRead R
-        /process/Process R
         /host/Interop
         /ctrl/Err
     ].
