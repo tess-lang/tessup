@@ -17,32 +17,34 @@ public selfRepo = fun -> str 'Constant with [/host/Interop].
 private isGitHubUrl = fun url: str $Ru -> Bool with [/mem/Read Ru].
     /str/startsWith url "https://api.github.com/" or /str/startsWith url "https://github.com/"
 
-private configureCurlAuth = fun R: Region, cmd: ptr $Rc (/process/Command R), url: str $Ru -> ()
-    with [
-        /mem/ReadWrite Rc
-        /mem/Read Ru
-        /mem/ReadWrite R
-        /mem/Alloc R
-        /host/Interop
-        /ctrl/Err
-    ].
-        unless isGitHubUrl url. return
+private configureHttpHeaders = fun
+    R: Region
+    hdrs: ptr $Rh (/http/Headers R)
+    url: str $Ru
+    accept_github_json: Bool
+-> () with [
+    /mem/ReadWrite Rh
+    /mem/Read Ru
+    /mem/ReadWrite R
+    /mem/Alloc R
+    /host/Interop
+    /ctrl/Err
+].
+    ua = local (OwnedStr R).empty
+    defer ua.deinit ()
+    ua.appendSlice "tessup/"
+    ua.appendSlice p/tessup_version
+    hdrs.set "User-Agent" (ua.slice ())
+    when accept_github_json.
+        hdrs.set "Accept" "application/vnd.github+json"
+    when isGitHubUrl url.
         tok_opt : opt str 'Constant = (/host/envGet "GITHUB_TOKEN") catch null
         when tok_opt is val tok, tok.len > 0.
-            ;; Pass Authorization via stdin config (`-K -`) so GITHUB_TOKEN never appears in process argv
-            cfg = local (OwnedStr R).empty
-            defer cfg.deinit ()
-            cfg.appendSlice "header = \"Authorization: Bearer "
-            i = local USize 0
-            while i < tok.len.
-                ch = tok[i]
-                when ch == U8 '"' or ch == U8 '\\'. cfg.append (U8 '\\')
-                when ch >= 0x20. cfg.append ch
-                i <- i + 1
-            cfg.appendSlice "\"\n"
-            cmd.arg "-K"
-            cmd.arg "-"
-            cmd.setStdin (cfg.slice ())
+            auth = local (OwnedStr R).empty
+            defer auth.deinit ()
+            auth.appendSlice "Bearer "
+            auth.appendSlice tok
+            hdrs.set "Authorization" (auth.slice ())
 
 public distServerOpt = fun -> opt str 'Constant with [/host/Interop].
     env_s : opt str 'Constant = (/host/envGet "TESSUP_DIST_SERVER") catch null
@@ -54,7 +56,7 @@ private stripFileScheme = fun url: str $Ru -> opt str Ru with [/mem/Read Ru].
         return url[7 ..< url.len]
     null
 
-;;; Downloads `url` (HTTP/HTTPS via `curl`, or local `file://`) into `dst_path`.
+;;; Downloads `url` (HTTP/HTTPS via pure-Tess `/http/Client` + `/tls`, or local `file://`) into `dst_path`.
 public downloadFile = fun R: Region, url: str $Ru, dst_path: str $Rd -> ()
     with [
         /mem/Read Ru
@@ -72,31 +74,45 @@ public downloadFile = fun R: Region, url: str $Ru, dst_path: str $Rd -> ()
             /fs/copyFile R local_p dst_path
             return
 
-        curl_prog : str 'Constant = if p/isWindows (). "curl.exe" else "curl"
-        cmd = local (/process/Command R).init curl_prog
-        defer cmd.deinit ()
-        cmd.arg "-fsSL"
-        cmd.arg "--retry"
-        cmd.arg "3"
-        ua = local (OwnedStr R).empty
-        defer ua.deinit ()
-        ua.appendSlice "User-Agent: tessup/"
-        ua.appendSlice p/tessup_version
-        cmd.arg "-H"
-        cmd.arg (ua.slice ())
-        configureCurlAuth R @cmd url
-        cmd.arg "-o"
-        cmd.arg dst_path
-        cmd.arg "--"
-        cmd.arg url
-        cap = local cmd.runCaptureExt ()
-        defer cap.deinit ()
-        when cap.exit_code != 0.
-            when cap.stderr.len > 0.
-                /io/stderr.writeAll cap.stderr
-            /ctrl/fail 'DownloadFailed "curl download failed"
+        do
+            /net/hostNet R fun.
+                /net/hostDns fun.
+                    /crypto/hostRandom fun.
+                        client = local (/http/Client R).init ()
+                        defer client.deinit ()
+                        hdrs = local (/http/Headers R).empty
+                        defer hdrs.deinit ()
+                        configureHttpHeaders R @hdrs url false
 
-;;; Fetches UTF-8 text from `url` (HTTP/HTTPS via `curl` or `file://`).
+                        attempt = local U32 0
+                        last_err = local (OwnedStr R).empty
+                        defer last_err.deinit ()
+                        while attempt < 3.
+                            ok = local false
+                            do
+                                wbuf = /mem/alloc R U8 16384
+                                defer /mem/free wbuf
+                                fw = /fs/openWrite R dst_path wbuf
+                                defer fw.close ()
+                                st = client.getStream url (@hdrs) fun chunk.
+                                    fw.writeAll chunk
+                                when st < 200 or st >= 300.
+                                    /ctrl/fail 'DownloadFailed "HTTP server returned non-success status"
+                                ok <- true
+                            where
+                                /ctrl/Unwind e => do
+                                    last_err.clear ()
+                                    last_err.appendSlice e.msg
+                                    (/fs/remove R dst_path) catch ()
+                            when ok. return
+                            attempt <- attempt + 1
+                        when last_err.len () > 0.
+                            /io/stderr.println (last_err.slice ())
+                        /ctrl/fail 'DownloadFailed "HTTP download failed after 3 attempts"
+        where
+            /time/host_wall_clock
+
+;;; Fetches UTF-8 text from `url` (HTTP/HTTPS via pure-Tess `/http/Client` + `/tls`, or `file://`).
 public fetchText = fun R: Region, url: str $Ru -> OwnedStr R
     with [
         /mem/Read Ru
@@ -111,30 +127,44 @@ public fetchText = fun R: Region, url: str $Ru -> OwnedStr R
             defer when bytes.len > 0. /mem/free bytes
             return p/ownedFromSlice R bytes
 
-        curl_prog : str 'Constant = if p/isWindows (). "curl.exe" else "curl"
-        cmd = local (/process/Command R).init curl_prog
-        defer cmd.deinit ()
-        cmd.arg "-fsSL"
-        cmd.arg "--retry"
-        cmd.arg "3"
-        cmd.arg "-H"
-        cmd.arg "Accept: application/vnd.github+json"
-        ua = local (OwnedStr R).empty
-        defer ua.deinit ()
-        ua.appendSlice "User-Agent: tessup/"
-        ua.appendSlice p/tessup_version
-        cmd.arg "-H"
-        cmd.arg (ua.slice ())
-        configureCurlAuth R @cmd url
-        cmd.arg "--"
-        cmd.arg url
-        cap = local cmd.runCaptureExtSized 4_194_304
-        defer cap.deinit ()
-        when cap.exit_code != 0.
-            when cap.stderr.len > 0.
-                /io/stderr.writeAll cap.stderr
-            /ctrl/fail 'FetchFailed "failed to query release metadata"
-        p/ownedFromSlice R cap.stdout
+        out = local (OwnedStr R).empty
+        unwind defer out.deinit ()
+        do
+            /net/hostNet R fun.
+                /net/hostDns fun.
+                    /crypto/hostRandom fun.
+                        cfg = /http/ClientConfig{ .max_body_bytes = 4_194_304 }
+                        client = local (/http/Client R).init cfg
+                        defer client.deinit ()
+                        hdrs = local (/http/Headers R).empty
+                        defer hdrs.deinit ()
+                        configureHttpHeaders R @hdrs url true
+
+                        attempt = local U32 0
+                        last_err = local (OwnedStr R).empty
+                        defer last_err.deinit ()
+                        got = local false
+                        while attempt < 3 and not got.
+                            do
+                                resp = local client.send .get url (@hdrs) ""
+                                defer resp.deinit ()
+                                when resp.status < 200 or resp.status >= 300.
+                                    /ctrl/fail 'FetchFailed "HTTP server returned non-success status"
+                                out.clear ()
+                                out.appendSlice (resp.bodySlice ())
+                                got <- true
+                            where
+                                /ctrl/Unwind e => do
+                                    last_err.clear ()
+                                    last_err.appendSlice e.msg
+                            attempt <- attempt + 1
+                        unless got.
+                            when last_err.len () > 0.
+                                /io/stderr.println (last_err.slice ())
+                            /ctrl/fail 'FetchFailed "failed to query release metadata"
+        where
+            /time/host_wall_clock
+        out
 
 private toLowerHex = fun ch: U8 -> U8.
     if ch >= U8 'A' and ch <= U8 'F'. ch + (U8 'a' - U8 'A') else ch
