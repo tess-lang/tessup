@@ -23,24 +23,29 @@ test release_tag_formatting = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /hos
     /c/c_allocator.run fun.
         t1 = local p/releaseTagFor 'C "0.1.0"
         defer t1.deinit ()
+
         /testing/expectEqualStrings "v0.1.0" (t1.slice ())
 
         t2 = local p/releaseTagFor 'C "v0.2.3"
         defer t2.deinit ()
+
         /testing/expectEqualStrings "v0.2.3" (t2.slice ())
 
         t3 = local p/releaseTagFor 'C "edge"
         defer t3.deinit ()
+
         /testing/expectEqualStrings "edge" (t3.slice ())
 
 test parse_version_file_content = fun -> () with [/mem/ReadWrite 'C, /ctrl/Err, /host/Interop].
     /c/c_allocator.run fun.
         v1 = p/parseVersionFileContent 'C "# pin compiler version\n\n  v0.1.0  \n"
+
         match v1.
             val s0 => do
                 s = local s0
                 defer s.deinit ()
                 /testing/expectEqualStrings "0.1.0" (s.slice ())
+
             null => /testing/expect false
 
         v2 = p/parseVersionFileContent 'C "# comment only\n   \n"
