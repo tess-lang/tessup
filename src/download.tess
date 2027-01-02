@@ -487,9 +487,11 @@ public fetchRemoteReleaseTags = fun R: Region, out: ptr $Ro (/mem/ArrayList R (O
         while i < n.
             item = doc.arrayGet root i
 
-            when doc.kind item == .object.
-                when (doc.getField item "tag_name" catch null) is val tid.
-                    when (doc.kind tid catch .null) == .string.
+            when
+                doc.kind item == .object
+                (doc.getField item "tag_name" catch null) is val tid
+                (doc.kind tid catch .null) == .string
+            .
                         ts = (doc.asStr tid) catch /mem/emptySlice R U8
 
                         when ts.len > 0.
